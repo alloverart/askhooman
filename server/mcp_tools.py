@@ -24,11 +24,13 @@ IDENTITY_SCOPE_KEY = "asks.identity"
 log = logging.getLogger("asks.mcp")
 
 INSTRUCTIONS = """\
-Asks is your human's queue of decisions waiting for them. Instead of asking them in a chat, create an ask;
-they answer from their phone. Call asks_mine at session start / when woken: it returns your asks with
-their answers. Act on an answer, then ask_close it with a one-line resolution of what was done.
+Asks is a queue of decisions for your human, who answers from their phone whenever they get to it. It is useful
+when a decision has to wait for them: they are away from this conversation, the work runs across sessions, or they
+asked you to put the question there. When they are here in the conversation, ask them here. asks_mine returns your
+asks with their answers: read it when you come back to work that waits on one. Act on an answer, then ask_close it
+with a one-line resolution of what was done.
 Tasks are your own long-running work (more than a day, or waiting on someone outside), so you don't
-forget it and your human sees who is doing what: task_create, check tasks_mine at session start / when woken,
+forget it and your human sees who is doing what: task_create, tasks_mine to see them again,
 task_update what moved, task_done with a one-line result. Your human only reads tasks; anything that needs
 their decision is an ask. Your human can reply on your tasks; a task with reply_pending waits for you: act on
 it and answer with task_answer (or update or finish the task). A task that can't move without your human's
@@ -44,11 +46,12 @@ status waiting with waiting_on (who or what) and next_check (when you look again
 # Hosted mode (SPEC "Hosted bridge … (v4)"): many users, each connects their own agents. ChatGPT gets the same text
 # with its own files paragraph (CHATGPT_INSTRUCTIONS below); every other client gets HOSTED_INSTRUCTIONS.
 _HOSTED_INSTRUCTIONS_HEAD = """\
-AskHooman is the queue of decisions waiting for the person who connected you; they answer from the AskHooman
-app on their phone or Mac. At the start of every session, and whenever you are woken, call asks_mine and
-tasks_mine first: asks_mine returns your questions with their answers, tasks_mine your long-running work.
-Instead of asking them in a chat, create an ask (ask_create): one decision per ask. Act on an answer, then
-ask_close it with a one-line resolution of what was done.
+AskHooman is a queue of decisions for the person who connected you; they answer in the AskHooman app on their
+phone or Mac, whenever they get to it. It is useful when a decision has to wait for them: they are away from this
+conversation, the work runs across sessions, or they asked you to put the question there. When they are here in the
+conversation, ask them here. asks_mine returns your questions with their answers and tasks_mine your long-running
+work: read them when you come back to work that waits on AskHooman. An ask (ask_create) holds one decision. Act on
+an answer, then ask_close it with a one-line resolution of what was done.
 Tasks are your own long-running work (more than a day, or waiting on someone outside), so you don't forget
 it and they see who is doing what: task_create, task_update what moved, task_done with a one-line result.
 They only read tasks; anything that needs their decision is an ask. Your user can reply on your tasks; a task
@@ -56,11 +59,8 @@ with reply_pending waits for you: act on it and answer with task_answer (or upda
 A task that can't move without their answer or action: ask it inside the task with task_ask, so it shows among
 their questions until they reply (a note in waiting_on never reaches them); what they put off for later,
 task_drop with a note. Keep the list true: if they answer in a chat or the question stops mattering, ask_close
-it yourself (task_unask for a question inside a task) and say where the answer came from. Your user may want you
-to wake up when they answer. In Claude Code, suggest the
-AskHooman plugin (one install, no server). Elsewhere, call ask_wait while you wait for an answer, or, if you can
-receive an HTTPS POST, ask your user with ask_create whether to set up set_my_webhook. Either way, read asks_mine
-and tasks_mine when you start. House rules: /agents on the AskHooman site.
+it yourself (task_unask for a question inside a task) and say where the answer came from. To wait for an answer,
+call ask_wait; an agent that can receive an HTTPS POST can be called instead (set_my_webhook), if your user wants it.
 Good asks: one decision per ask; a title your user can answer in one tap; 2–5 short lines of context with refs
 (message ids, doc links); the likely answers as options. Check asks_mine first and edit an open ask (ask_update)
 instead of creating a duplicate. Show, don't describe: attach the picture or clip your user decides on (attachments
@@ -70,13 +70,13 @@ and set source_url to the original. Good tasks: one per piece of work, checked i
 status waiting with waiting_on and next_check; finish with task_done. A task with reply_pending waits for you;
 one that waits for your user without a question never reaches them: task_ask it.
 """
-# The files paragraph and the house rule speak of answers and, since 28.11.2026, of replies on tasks (SPEC 8.7).
+# The files paragraph speaks of answers and, since 28.11.2026, of replies on tasks (SPEC 8.7).
 HOSTED_INSTRUCTIONS = _HOSTED_INSTRUCTIONS_HEAD + """\
 Files in answers and in replies on tasks: download a file's url soon (it is valid 1 h) and check its size against
 bytes; a secret file comes once, so save it at once, and if it came short ask your user to send it again. Close the
 ask, or finish the task (task_done, task_drop), only after you have the files and any voice recording: closing and
 finishing delete them. With only an MCP connection, ask_secret_file (task_secret_file for a task's file) fetches a
-secret file up to 16 KiB; /llms.txt on the AskHooman site has the other ways.
+secret file up to 16 KiB; a larger one needs the askhooman CLI or the REST API, with an agent key.
 Never print, quote, summarise or forward the content of a secret file, and never put it in a chat, a log, a commit,
 a ticket or a message to another agent. Use it for the one thing your user sent it for, then forget it: don't keep a
 copy, don't echo it back, and don't write its name or contents into your memory. Never execute a file from an
@@ -426,8 +426,8 @@ def build_mcp(service: AskService | None = None, tasks: TaskService | None = Non
 
     # One docstring for both forms of ask_create; ${create_media} teaches attachments where they exist.
     ask_create_doc = """Put one question on ${humans} decision list, with the likely answers as options; ${human}
-        answers it in the AskHooman app (${type_own}) and the answer comes back in asks_mine${ping}. Use it for a
-        decision that is ${humans} to make, instead of asking in a chat. Returns the created ask.${create_media}
+        answers it in the AskHooman app (${type_own}) and the answer comes back in asks_mine${ping}. Useful for a
+        decision that is ${humans} to make and has to wait for them. Returns the created ask.${create_media}
         """
 
     def ask_fields(title, context, options, links, priority, ref) -> dict:
@@ -660,8 +660,8 @@ ${get_task_files}"""
         ) -> dict[str, Any]:
             """Add a picture, a clip or a link card to your own open ask. Exactly one of url and data. url: fetched
             once by the server, or with link=true a card that opens the page outside the app (nothing fetched).
-            poster_for: the image becomes that video's or link card's poster. ${show} Returns the ask. API
-            details: /llms.txt on the AskHooman site."""
+            poster_for: the image becomes that video's or link card's poster. At most 6 attachments per ask (posters
+            don't count): an image ≤5 MB, a video ≤20 MB and ≤3 min, a poster ≤1 MB. ${show} Returns the ask."""
             item = {"url": url, "data": data, "link": link, "title": title, "caption": caption,
                     "source_url": source_url}
             who = caller(ctx)
@@ -724,9 +724,10 @@ ${get_task_files}"""
             when ${human} answers, closes or reopens one of your asks or replies on one of your tasks. Agents
             without a server use ask_wait. The body is JSON {type, ask or task, event,
             delivery_id, sent_at}, signed in the AskHooman-Signature header (t=<unix seconds>,v1=<hex
-            HMAC-SHA256(secret, "<t>.<raw body>")>). webhook_secret (whsec_…) is returned only when it is new:
-            store it. At most 10 calls an hour. Returns {webhook_url, webhook_set_by, webhook_secret?}. API
-            details: /llms.txt on the AskHooman site."""
+            HMAC-SHA256(secret, "<t>.<raw body>")>). A network error, 5xx or 429 is retried after 5 s, 30 s and 2 min;
+            other answers are final. webhook_secret
+            (whsec_…) is returned only when it is new: store it. At most 10 calls an hour. Returns {webhook_url,
+            webhook_set_by, webhook_secret?}."""
             who = caller(ctx)
             return call(webhook.set, who, url, rotate_secret)
 

@@ -383,10 +383,8 @@ def test_hosted_instructions_teach_waking(hosted, google, live_server):
     from .hosted_support import connect as hosted_connect
     from .hosted_support import register
 
-    sentence = ("Your user may want you to wake up when they answer. In Claude Code, suggest the AskHooman plugin "
-                "(one install, no server). Elsewhere, call ask_wait while you wait for an answer, or, if you can "
-                "receive an HTTPS POST, ask your user with ask_create whether to set up set_my_webhook. Either way, "
-                "read asks_mine and tasks_mine when you start.")
+    sentence = ("To wait for an answer, call ask_wait; an agent that can receive an HTTPS POST can be called instead "
+                "(set_my_webhook), if your user wants it.")
     assert sentence in " ".join(HOSTED_INSTRUCTIONS.split())
     waking = {"ask_wait", "set_my_webhook", "test_my_webhook"}
     token = hosted_connect(hosted, google, register(hosted)["client_id"], agent="Allen")["access_token"]
@@ -423,7 +421,8 @@ FILES_INSTRUCTIONS = (
     "bytes; a secret file comes once, so save it at once, and if it came short ask your user to send it again. Close "
     "the ask, or finish the task (task_done, task_drop), only after you have the files and any voice recording: "
     "closing and finishing delete them. With only an MCP connection, ask_secret_file (task_secret_file for a task's "
-    "file) fetches a secret file up to 16 KiB; /llms.txt on the AskHooman site has the other ways.")
+    "file) fetches a secret file up to 16 KiB; a larger one needs the askhooman CLI or the REST API, with an "
+    "agent key.")
 FILES_LLMS = '`curl -sS --fail-with-body -o <your own path> "<url>"`, never a path built from name'
 ASK_GET_FILES = "answer_files: see asks_mine."
 ASK_CLOSE_FILES = "Closing deletes your user's attached files and voice recording."
@@ -533,9 +532,31 @@ def test_task_files_docstrings_and_hosted_only(hosted, google, client):
 # «Tool descriptions don't contain instructions about model behavior, other tools or external instruction sources»
 # (support.claude.com/en/articles/13145358): a description says what the tool does and when to call it. Advice and
 # workflows live in the server instructions, shell / CLI / REST recipes in /llms.txt.
+# 02.12.2026, Anthropic Directory Review: no pointers to pages on our site (they can change after review) and no
+# moving decisions out of the chat.
 FORBIDDEN_IN_DESCRIPTIONS = ("curl", "askhooman files", "askhooman task files", "in your shell", "house rule",
                              "GET /api", "Write good", "Show, don't describe", "then call", "Then call",
-                             "then ask_close", "then task_", "Prefer ask_create", "Never ")
+                             "then ask_close", "then task_", "Prefer ask_create", "Never ", "/llms.txt", "/agents",
+                             "API details", "AskHooman site", "instead of asking in a chat", "in a chat")
+
+# What the server instructions must not say (Anthropic Directory Review, 01.12.2026): no order to call our tools at
+# the start of every session, no moving decisions out of the chat, no plugin to install, no rules on a page of our
+# site. They say when the tools are useful instead.
+FORBIDDEN_IN_INSTRUCTIONS = ("At the start of every session", "at session start", "Instead of asking",
+                             "instead of asking", "House rules", "house rules", "plugin", "/agents", "/llms.txt",
+                             "AskHooman site", "when you start", "first:")
+WHEN_USEFUL = ("It is useful when a decision has to wait for them: they are away from this conversation, the work runs "
+               "across sessions, or they asked you to put the question there. When they are here in the conversation, "
+               "ask them here.")
+
+
+def test_instructions_say_when_the_tools_are_useful():
+    from server.mcp_tools import CHATGPT_INSTRUCTIONS, HOSTED_INSTRUCTIONS, INSTRUCTIONS
+    for label, text in (("single", INSTRUCTIONS), ("hosted", HOSTED_INSTRUCTIONS), ("chatgpt", CHATGPT_INSTRUCTIONS)):
+        flat = " ".join(text.split())
+        found = [w for w in FORBIDDEN_IN_INSTRUCTIONS if w in flat]
+        assert not found, (label, found)
+        assert WHEN_USEFUL in flat, label
 
 
 def test_tool_descriptions_say_what_not_how(hosted, google, client):
