@@ -30,9 +30,11 @@ DESTRUCTIVE = {"ask_detach", "ask_close", "ask_attach", "ask_upload", "set_my_we
 # description. A deliberate change to these texts updates the digests. They were taken on main at 5a464bc
 # (23.11.2026) and changed on 28.11.2026 for files in task replies (SPEC 8.7): the files paragraph and the house rule
 # speak of replies too, tasks_mine, task_get, task_done, task_drop and task_reopen say what concerns their files, and
-# task_secret_file is new.
-INSTRUCTIONS_SHA256 = "c57c92253a31cb3e8fe88a33cdb9aab6f356c4fbabd41d6462a3e031efcb3114"
-TEXTS_SHA256 = "0bfb5a7afca18284c3c6eb76173d2e8640f1923b6e00e5f72dec1181fe51c943"
+# task_secret_file is new. Changed on 02.12.2026 for the Anthropic Directory Review (SPEC 7.8 «No pages, no orders»):
+# the instructions say when the tools are useful, with no session-start order, no plugin and no link to /agents;
+# ask_create, ask_attach and set_my_webhook lose «instead of asking in a chat» and «API details: /llms.txt».
+INSTRUCTIONS_SHA256 = "bdbc8d7a3c12534ac36843d5edffe1d3daec8a8424de4b1513f3f416dccc7231"
+TEXTS_SHA256 = "da50c311ba631cfbf1931486e422045d966f6ed0b1e21d6710103e17424d7386"
 
 # ChatGPT's own words where the others' speak of secret files
 CHATGPT_ASKS_MINE_FILES = (
