@@ -403,10 +403,11 @@ def build_mcp(service: AskService | None = None, tasks: TaskService | None = Non
         attachment's files), ask_close on the hosted bridge (the answer's files and voice recording), task_done and
         task_drop on the hosted bridge (the files of the user's replies, SPEC 8.7), ask_attach and ask_upload (given
         poster_for, the earlier poster and its file), set_my_webhook (the webhook, and its secret when rotated),
-        ask_secret_file and task_secret_file (the file, once returned). Every other change stays in the record's
-        history, and a closed ask or a finished task comes back with reopen. open_world: the tool reaches out to a URL
-        the agent gives: the pictures ask_create and ask_attach fetch, set_my_look's image_url, the webhook
-        test_my_webhook calls."""
+        ask_secret_file and task_secret_file (the file, once returned), and, on the hosted bridge since OpenAI's
+        review of 10.12.2026 (guideline 6.3), ask_update, task_update and task_ask (they replace what the agent wrote
+        earlier: the fields given, the open question). A closed ask or a finished task comes back with reopen.
+        open_world: the tool reaches out to a URL the agent gives: the pictures ask_create and ask_attach fetch,
+        set_my_look's image_url, the webhook test_my_webhook calls and set_my_webhook sets for AskHooman to POST to."""
         annotations = ToolAnnotations(title=title, readOnlyHint=read_only, destructiveHint=destructive,
                                       idempotentHint=read_only, openWorldHint=open_world)
 
@@ -488,7 +489,7 @@ ${mine_asks_note}"""
         who = caller(ctx)
         return call(ask_service(who).get, id)
 
-    @tool("Edit my question")
+    @tool("Edit my question", destructive=hosted)  # replaces what the agent wrote earlier (OpenAI 6.3, 10.12.2026)
     def ask_update(
         id: int,
         ctx: Context,
@@ -572,7 +573,7 @@ ${get_task_files}"""
         who = caller(ctx)
         return call(task_service(who).get, id)
 
-    @tool("Update my task")
+    @tool("Update my task", destructive=hosted)  # replaces the task's fields (OpenAI 6.3)
     def task_update(
         id: int,
         ctx: Context,
@@ -613,7 +614,7 @@ ${get_task_files}"""
         who = caller(ctx)
         return call(task_service(who).answer, who, id, {"text": text})
 
-    @tool(f"Ask {words['human'].replace('your ', 'my ')} inside my task")
+    @tool(f"Ask {words['human'].replace('your ', 'my ')} inside my task", destructive=hosted)  # replaces the open question
     def task_ask(id: int, ctx: Context, question: TaskQuestion, options: Options = []) -> dict[str, Any]:
         """Ask ${human} one question inside your open task, for work that can't move without their answer or
         action: the task shows among their questions until they reply, and the reply comes back as reply_pending
@@ -714,7 +715,7 @@ ${get_task_files}"""
         WebhookUrl = Annotated[str, Field(  # noqa: N806
             description="https URL on port 443 of a public host that accepts a POST; \"\" removes your webhook")]
 
-        @tool("Set my webhook", destructive=True)
+        @tool("Set my webhook", destructive=True, open_world=True)  # AskHooman will POST to the URL (OpenAI 6.3)
         def set_my_webhook(
             url: WebhookUrl,
             ctx: Context,

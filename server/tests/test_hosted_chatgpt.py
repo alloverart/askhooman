@@ -22,9 +22,10 @@ HOSTED_TOOLS = {"ask_create", "asks_mine", "asks_list", "ask_get", "ask_update",
                 "set_my_webhook", "test_my_webhook", "set_my_look", "ask_secret_file", "task_secret_file"}
 SECRET_TOOLS = {"ask_secret_file", "task_secret_file"}  # not on ChatGPT
 READ_ONLY = {"asks_mine", "asks_list", "ask_get", "tasks_mine", "tasks_list", "task_get", "ask_wait"}
-OPEN_WORLD = {"ask_create", "ask_attach", "test_my_webhook", "set_my_look"}  # they reach URLs given by the agent
+OPEN_WORLD = {"ask_create", "ask_attach", "test_my_webhook", "set_my_look", "set_my_webhook"}  # URLs given by the agent
 DESTRUCTIVE = {"ask_detach", "ask_close", "ask_attach", "ask_upload", "set_my_webhook", "ask_secret_file",
-               "task_done", "task_drop", "task_secret_file"}
+               "task_done", "task_drop", "task_secret_file",
+               "ask_update", "task_update", "task_ask"}  # OpenAI's review, 10.12.2026 (guideline 6.3): they replace
 
 # What every client but ChatGPT gets, byte for byte: the server instructions, and every tool's name, title and
 # description. A deliberate change to these texts updates the digests. They were taken on main at 5a464bc
@@ -136,7 +137,8 @@ def test_tool_hints_on_every_client(hosted, google):
     set_my_look an icon, test_my_webhook POSTs to the webhook); destructiveHint on the ones that delete or replace
     something: ask_detach, ask_close (the answer's files and recording), ask_attach and ask_upload (an earlier poster),
     set_my_webhook (the webhook and its secret), ask_secret_file and task_secret_file (the file, once sent), task_done
-    and task_drop (the replies' files, 28.11.2026, SPEC 8.7). The rest as before."""
+    and task_drop (the replies' files, 28.11.2026, SPEC 8.7); ask_update, task_update and task_ask (they replace what
+    the agent wrote; OpenAI 6.3, 10.12.2026), and openWorldHint on set_my_webhook too. The rest as before."""
     claude = tools(hosted, session(hosted, google, LOOPBACK))
     gpt = tools(hosted, chatgpt(hosted, google, agent="Feynman"))
     assert set(claude) == HOSTED_TOOLS
