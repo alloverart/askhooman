@@ -523,7 +523,7 @@ def test_task_files_docstrings_and_hosted_only(hosted, google, client):
     for name, t in single.items():
         for words in ("reply_files", "task_secret_file", "attached to their replies", "do not come back"):
             assert words not in t["description"], (name, words)
-    for name in ("task_done", "task_drop", "task_reopen"):
+    for name in ("task_done", "task_drop", "task_reopen", "ask_update", "task_update", "task_ask"):
         assert single[name]["annotations"]["destructiveHint"] is False, name
 
 
