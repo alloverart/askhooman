@@ -405,7 +405,9 @@ def build_mcp(service: AskService | None = None, tasks: TaskService | None = Non
         poster_for, the earlier poster and its file), set_my_webhook (the webhook, and its secret when rotated),
         ask_secret_file and task_secret_file (the file, once returned), and, on the hosted bridge since OpenAI's
         review of 10.12.2026 (guideline 6.3), ask_update, task_update and task_ask (they replace what the agent wrote
-        earlier: the fields given, the open question). A closed ask or a finished task comes back with reopen.
+        earlier: the fields given, the open question), and since OpenAI's rescan of 15.12.2026 task_unask (the
+        withdrawn question leaves the user's list) and set_my_look (the earlier colour and icon). A closed ask or a
+        finished task comes back with reopen.
         open_world: the tool reaches out to a URL the agent gives: the pictures ask_create and ask_attach fetch,
         set_my_look's image_url, the webhook test_my_webhook calls and set_my_webhook sets for AskHooman to POST to."""
         annotations = ToolAnnotations(title=title, readOnlyHint=read_only, destructiveHint=destructive,
@@ -623,7 +625,7 @@ ${get_task_files}"""
         who = caller(ctx)
         return call(task_service(who).ask, who, id, {"question": question, "options": options})
 
-    @tool("Take my task question back")
+    @tool("Take my task question back", destructive=hosted)  # the question leaves the user's list (OpenAI rescan 15.12)
     def task_unask(id: int, ctx: Context, note: UnaskNote = "") -> dict[str, Any]:
         """Take your open question on a task back: ${human} answered elsewhere (say where and what in note), or
         it stopped mattering. The task leaves their questions and stays open."""
@@ -749,7 +751,7 @@ ${get_task_files}"""
         ImageUrl = Annotated[str, Field(  # noqa: N806
             description="https URL of a PNG, WebP or JPEG, at most 256×256 px and 48 KB, used as your icon")]
 
-        @tool("Set my look", open_world=True)
+        @tool("Set my look", destructive=True, open_world=True)  # replaces the earlier look (OpenAI rescan 15.12)
         def set_my_look(
             ctx: Context,
             color: Color | None = None,
