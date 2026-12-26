@@ -19,7 +19,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, PlainTextResponse, Response
 from starlette.routing import Route
 
-from .app_api import connect_info
+from .app_api import CHATGPT_PLUGIN, connect_info
 from .config import HostedSettings
 from .pages import ICONS, SECURITY_HEADERS
 
@@ -59,8 +59,6 @@ PAGE_HEADERS = {**SECURITY_HEADERS, "Cache-Control": "public, max-age=300",
 
 TAGLINE = "Questions from your AI agents, waiting for your decision."
 GITHUB = "https://github.com/alloverart/askhooman"
-# AskHooman in ChatGPT's plugin directory (public since 26.12.2026)
-CHATGPT_PLUGIN = "https://chatgpt.com/plugins/plugin_asdk_app_6b03ffcfea6481919d112daac3e0d997"
 # The web app is live (Denis 03.11.2026: «давай на банере прям ссылку сделаем на веб версию — которая уже работает
 # вполне»). The iPhone/iPad and Mac apps are on sale since 14.11.2026 — one App Store record for both, so both cards
 # link to it (Denis 16.11.2026: add the App Store links to the landing). The Android app is public on Google Play
@@ -187,10 +185,9 @@ def landing_page(settings: HostedSettings):
             f'<meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="{image}">')
     info = connect_info(settings, drive_linked=False)
     clients = {c["id"]: c for c in info["clients"]}
-    # ChatGPT has its own page with a Connect button, so the card is a link, not an entry of connect_info: the
-    # apps show connect_info's steps as plain text.
-    steps = [f'<div class="card"><h3>ChatGPT (web, desktop and mobile)</h3><p><a href="{CHATGPT_PLUGIN}">Open AskHooman '
-             'in ChatGPT</a> → Connect → sign in with Google</p></div>']
+    # ChatGPT has its own page with a Connect button, so its card is a link
+    steps = [f'<div class="card"><h3>{escape(clients["chatgpt"]["name"])}</h3><p><a href="{clients["chatgpt"]["url"]}">Open '
+             'AskHooman in ChatGPT</a> → Connect → sign in with Google</p></div>']
     for cid in ("claude", "claude-code", "vscode", "other"):
         c = clients[cid]
         extra = ""
