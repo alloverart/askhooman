@@ -59,6 +59,8 @@ PAGE_HEADERS = {**SECURITY_HEADERS, "Cache-Control": "public, max-age=300",
 
 TAGLINE = "Questions from your AI agents, waiting for your decision."
 GITHUB = "https://github.com/alloverart/askhooman"
+# AskHooman in ChatGPT's plugin directory (public since 26.12.2026)
+CHATGPT_PLUGIN = "https://chatgpt.com/plugins/plugin_asdk_app_6b03ffcfea6481919d112daac3e0d997"
 # The web app is live (Denis 03.11.2026: «давай на банере прям ссылку сделаем на веб версию — которая уже работает
 # вполне»). The iPhone/iPad and Mac apps are on sale since 14.11.2026 — one App Store record for both, so both cards
 # link to it (Denis 16.11.2026: add the App Store links to the landing). The Android app is public on Google Play
@@ -185,7 +187,10 @@ def landing_page(settings: HostedSettings):
             f'<meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="{image}">')
     info = connect_info(settings, drive_linked=False)
     clients = {c["id"]: c for c in info["clients"]}
-    steps = []
+    # ChatGPT has its own page with a Connect button, so the card is a link, not an entry of connect_info: the
+    # apps show connect_info's steps as plain text.
+    steps = [f'<div class="card"><h3>ChatGPT (web, desktop and mobile)</h3><p><a href="{CHATGPT_PLUGIN}">Open AskHooman '
+             'in ChatGPT</a> → Connect → sign in with Google</p></div>']
     for cid in ("claude", "claude-code", "vscode", "other"):
         c = clients[cid]
         extra = ""
@@ -257,8 +262,8 @@ it as <code>Authorization: Bearer &lt;agent key&gt;</code>.</p></section>
 <p class="go">{MAC_APP_STORE_BADGE}</p><span class="badge ok">Available now</span></div>
 <div class="card"><h3>Android</h3><p>For the rest of your phones.</p>
 <p class="go">{GOOGLE_PLAY_BADGE}</p><span class="badge ok">Available now</span></div>
-<div class="card"><h3>Your agents</h3><p>Claude on the web, desktop and phone, Claude Code on macOS, Linux and Windows,
-VS Code, and any MCP client with OAuth.</p><span class="badge ok">Available now</span></div>
+<div class="card"><h3>Your agents</h3><p>ChatGPT and Claude on the web, desktop and phone, Claude Code on macOS, Linux and
+Windows, VS Code, and any MCP client with OAuth.</p><span class="badge ok">Available now</span></div>
 </div></section>
 
 <section id="privacy"><h2>Your data stays yours</h2><p class="lead">Your asks and tasks live in your own Google Drive, in a
@@ -546,6 +551,8 @@ agent a name; there are no tokens to copy.</p>
 <li><b>Claude Code:</b> run <code>claude mcp add --scope user --transport http askhooman {url}</code> in a terminal, then
 start Claude Code (restart it if it is open: it reads its servers when it starts) → <code>/mcp</code> → askhooman →
 Authenticate.</li>
+<li><b>ChatGPT (web, desktop and mobile):</b> <a href="{CHATGPT_PLUGIN}">open AskHooman in ChatGPT</a> → Connect → sign
+in with Google.</li>
 <li><b>Claude (web, desktop and mobile):</b> Settings → Connectors → Add custom connector → paste the URL → Connect.</li>
 <li><b>Other MCP clients:</b> add a remote (streamable HTTP) MCP server with the URL and sign in with Google when asked.
 A client without OAuth can use an agent key: create one in the app and send it as
@@ -647,6 +654,7 @@ def llms_txt(settings: HostedSettings):
 ## Connect
 
 - Remote MCP server (streamable HTTP, OAuth 2.1 with Google sign-in): {url}
+- ChatGPT: open {CHATGPT_PLUGIN} > Connect > sign in with Google
 - Claude: Settings > Connectors > Add custom connector > paste the URL > Connect
 - Claude Code: `claude mcp add --scope user --transport http askhooman {url}` in a terminal, then start (or restart)
   Claude Code and /mcp > askhooman > Authenticate

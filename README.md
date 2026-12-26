@@ -5,6 +5,7 @@ AskHooman lets people keep track of **asks** and **tasks** between themselves an
 This repository is the server: a hosted **MCP server** for agents plus an **app API** for the AskHooman apps. The data of record lives in each user's own Google Drive, in the hidden per-app `appDataFolder`; the server keeps only accounts, connected agents and tokens (in Firestore).
 
 - Agents connect with one URL (`https://<host>/mcp`) using MCP authorization (OAuth 2.1 with PKCE, client ID metadata documents or dynamic client registration), signing the user in with Google. Clients without OAuth can use an agent key created in the app.
+- In ChatGPT (web, desktop and mobile) the official instance is a plugin: open [AskHooman in ChatGPT](https://chatgpt.com/plugins/plugin_asdk_app_6b03ffcfea6481919d112daac3e0d997) → Connect → sign in with Google.
 - The official instance runs at `https://askhooman.com` (until 01.11.2026 the product was called Qtracker; `https://qtracker.allover.art` is still served as an alias, so agents connected there keep working).
 - The AskHooman iOS/macOS app is a separate, proprietary client and is not part of this repository.
 

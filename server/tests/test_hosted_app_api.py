@@ -363,6 +363,11 @@ def test_landing_page_and_icons(hosted):
         assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
     for link in ('href="/privacy"', 'href="/support"'):  # in every public page's footer
         assert link in landing.text
+    # ChatGPT (26.12.2026): its plugin page is linked wherever the clients are listed
+    plugin = "https://chatgpt.com/plugins/plugin_asdk_app_6b03ffcfea6481919d112daac3e0d997"
+    for path in ("/", "/support"):
+        assert f'href="{plugin}"' in hosted.get(path).text, path
+    assert "ChatGPT and Claude on the web, desktop and phone" in landing.text and plugin in hosted.get("/llms.txt").text
     llms = hosted.get("/llms.txt")  # for agents reading the site
     assert llms.status_code == 200 and llms.headers["content-type"].startswith("text/plain")
     assert f"askhooman {RESOURCE}" in llms.text and "asks_mine" in llms.text and f"{PUBLIC}/privacy" in llms.text and "https://app.askhooman.com" in llms.text
