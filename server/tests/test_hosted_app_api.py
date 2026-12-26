@@ -159,6 +159,9 @@ def test_connect_info(hosted, google):
     assert info["server_url"] == RESOURCE
     ids = [c["id"] for c in info["clients"]]
     assert "claude" in ids and "claude-code" in ids and "agent-key" in ids
+    chat = info["clients"][0]
+    assert chat["id"] == "chatgpt" and chat["url"].startswith("https://chatgpt.com/plugins/")
+    assert "Connect" in chat["steps"] and "http" not in chat["steps"], "older apps show the steps as plain text"
     code = next(c for c in info["clients"] if c["id"] == "claude-code")
     assert code["command"] == f"claude mcp add --scope user --transport http askhooman {RESOURCE}"
     assert "restart" in code["steps"], "an open Claude Code sees a new server only after a restart"

@@ -292,6 +292,10 @@ class EventIn(BaseModel):
         return self
 
 
+# AskHooman in ChatGPT's plugin directory (public since 26.12.2026)
+CHATGPT_PLUGIN = "https://chatgpt.com/plugins/plugin_asdk_app_6b03ffcfea6481919d112daac3e0d997"
+
+
 def connect_info(settings: HostedSettings, drive_linked: bool) -> dict:
     url = settings.resource
     return {
@@ -299,6 +303,9 @@ def connect_info(settings: HostedSettings, drive_linked: bool) -> dict:
         "drive_linked": drive_linked,
         "link_url": f"{settings.public_url}/oauth/link",
         "clients": [
+            # url: the page with the Connect button. App versions that don't know the field show the steps as text.
+            {"id": "chatgpt", "name": "ChatGPT (web, desktop and mobile)", "url": CHATGPT_PLUGIN,
+             "steps": "Open AskHooman in ChatGPT's plugin directory → Connect → sign in with Google"},
             {"id": "claude", "name": "Claude (web, desktop and mobile)",
              "steps": "Settings → Connectors → Add custom connector → paste the URL → Connect"},
             {"id": "claude-code", "name": "Claude Code",
