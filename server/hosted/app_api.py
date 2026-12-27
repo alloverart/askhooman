@@ -469,6 +469,9 @@ def add_app_api(app: FastAPI, settings: HostedSettings, accounts: Accounts, pool
             if agent["slug"] != owner or agent.get("wake") is False:
                 continue
             if feed is not None:
+                if "ask" in payload:  # answered or closed: no wake-up at the deadline; reopened: it counts again
+                    feed.set_due(agent["id"], payload["ask"]["id"],
+                                 payload["ask"].get("default_at") if payload["ask"]["status"] == "open" else None)
                 feed.publish(agent["id"], {"type": payload["type"], **record, "event": payload["event"]})
                 fed += 1
             secret = accounts.webhook_secret(agent) if agent.get("webhook_url") else None

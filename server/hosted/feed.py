@@ -3,7 +3,11 @@ session behind NAT, Codex on a desktop), so instead of only calling webhooks the
 the agent's side fetches them over a connection it opens itself: the REST long poll GET /api/agent/events, MCP
 ask_wait, the Claude Code channel plugin and `asks.py listen` all read this feed.
 
-  feeds/{agent id}   {seq, events: [{id, type, ask_id | task_id, event: {id, at}, at, t}], mcp_cursor}
+  feeds/{agent id}   {seq, events: [{id, type, ask_id | task_id, event: {id, at}, at, t}], mcp_cursor,
+                      due: [{ask_id, at, t}]}
+
+`due` holds the deadlines of the agent's open asks with a default answer (SPEC 9): an id and a time, no text. A read
+turns the ones that passed into `ask.default_due` events, so a held poll fires on time without a scheduler.
 
 Events are slim (type and ids): an event only wakes the agent, what happened is read with asks_mine / tasks_mine.
 `id` is the agent's sequence number and the cursor is its string. The feed keeps the last FEED_MAX events and none
@@ -32,6 +36,7 @@ FEED_MAX = 200
 FEED_DAYS = 7
 WAIT_MAX = 50  # seconds; well under Cloud Run's request timeout
 POLL_EVERY = 3.0  # seconds between store re-reads while waiting (events from other instances)
+DUE_MAX = 500  # deadlines kept per agent, the latest ones set
 MAX_WAITERS = 4  # held polls per agent on one instance; more answer at once (a looping script must not hold every slot)
 COLLECTION = "feeds"
 
@@ -73,6 +78,37 @@ class EventFeed:
         self._wake(agent_id)
         return _public(stored)
 
+    def set_due(self, agent_id: str, ask_id: int, at: str | None) -> None:
+        """The deadline of one ask: set, moved, or taken away (None: answered, closed, or no default any more)."""
+        def change(doc):
+            due = [d for d in (doc or {}).get("due") or [] if d.get("ask_id") != ask_id]
+            if at is not None:
+                due.append({"ask_id": ask_id, "at": at, "t": datetime.fromisoformat(at).timestamp()})
+            if due == ((doc or {}).get("due") or []):
+                return UNCHANGED, None
+            return {**(doc or {"seq": 0, "events": []}), "due": due[-DUE_MAX:]}, None
+        self.store.transact(COLLECTION, agent_id, change)
+
+    def fire_due(self, agent_id: str) -> list[dict]:
+        """Turn the deadlines that passed into events, once whoever reads first. Returns the new events."""
+        now = self.clock()
+
+        def change(doc):
+            due = (doc or {}).get("due") or []
+            passed = sorted((d for d in due if d["t"] <= now), key=lambda d: d["t"])
+            if not passed:
+                return UNCHANGED, []
+            seq = int(doc.get("seq") or 0)
+            new = [{"id": seq + n, "type": "ask.default_due", "ask_id": d["ask_id"],
+                    "event": {"id": None, "at": d["at"]}, "at": _iso(now), "t": now} for n, d in enumerate(passed, 1)]
+            events = self._alive(doc.get("events") or [], now) + new
+            return {**doc, "seq": seq + len(new), "events": events[-FEED_MAX:],
+                    "due": [d for d in due if d["t"] > now]}, new
+        fired = self.store.transact(COLLECTION, agent_id, change)
+        if fired:
+            self._wake(agent_id)
+        return [_public(e) for e in fired]
+
     def forget(self, agent_id: str) -> None:
         """The agent was revoked or its user deleted the account: its feed goes too."""
         self.store.delete(COLLECTION, agent_id)
@@ -94,6 +130,9 @@ class EventFeed:
         """{events, cursor}: the events after `after`. No cursor = start now (no events, the latest cursor). A cursor
         that is not ours or older than what is kept: {events: [], cursor: <latest>, missed: true}."""
         doc = self.store.get(COLLECTION, agent_id) or {}
+        if any(d["t"] <= self.clock() for d in doc.get("due") or []):
+            self.fire_due(agent_id)
+            doc = self.store.get(COLLECTION, agent_id) or {}
         seq = int(doc.get("seq") or 0)
         cursor = str(seq)
         if after is None:

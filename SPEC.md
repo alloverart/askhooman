@@ -1941,6 +1941,40 @@ section changes in them.
 leave both out, and so does this one); deleting a file of a reply already sent (open question 7); a limit on the size of
 a task file for plain replies and the bridge's own writes (8.1).
 
+### 9. A default answer with a deadline
+
+Draft 27.12.2026 (idea from a reader's comment, the user liked it 26.12). Hosted bridge only, like attachments and files.
+A question waits forever today, so one missed question stops the work. An agent may now say up front what it will do:
+"I'll take the 14th unless you say otherwise by Friday".
+
+- **Fields** on an ask, both or neither (one without the other → 422): `default_answer` (text, ≤ 300 chars) and
+  `default_at` (a date-time with a time zone; stored as ISO-8601 UTC with `Z`; from 1 hour to 90 days ahead,
+  counted again on every change of either field, so the user always has an hour to see what would happen). Set with `ask_create`, changed or removed (`""` for both) with `ask_update` while the ask is open. Absent = `null`:
+  an ask without them behaves exactly as before, and so does a client that doesn't know them.
+- **Nothing is answered for the user.** When `default_at` passes, the ask stays `open` with `answer: null`. The bridge only
+  adds the derived `default_due: true` to what an agent reads (never written to the file). The agent goes on with
+  `default_answer` and closes the ask with a resolution that says so. `answer` is only ever what the user said.
+- **The user can always answer**, before the deadline and after it, until the agent closes the ask; after that, reopen.
+  An answer before the deadline cancels the default (`default_due` is false on an answered ask).
+- **"Wait for me"** (the apps' button): the user isn't ready to decide but doesn't want the default. The app writes
+  `default_answer: null, default_at: null, default_held: true` with an event `held` (payload: the pair as it was); the ask
+  stays open. The agent reads `default_held`, and `ask_update` refuses a new default on this ask (409). Only the apps write
+  the mark; it stays through a reopen.
+- **The close event** of an ask that was still open past its deadline carries `by_default: true`, so the history tells it
+  from a question the user dismissed.
+- **Waking the agent:** at the deadline its feed gets `ask.default_due` (same slim shape as the other events; `event` =
+  `{id: null, at: <default_at>}`). The deadlines of an agent's open asks are kept in its feed document (`due: [{ask_id, t}]`:
+  an id and a time, no text) and turn into events when the feed is read, so a held poll fires on time without a scheduler.
+  An agent with a webhook gets it from the hourly sweep, up to an hour late. A deadline that was moved, removed, or whose
+  ask was answered or closed meanwhile sends nothing or one spare wake-up: the ask itself is the truth.
+- **What it is for** (in the tool's description, reviewed 27.12.2026 against OpenAI's plugin guidelines): small steps that
+  are easy to undo. The description tells the agent not to set a default for money, messages to other people, publishing,
+  deleting, giving access or anything hard to undo. The bridge can't check that, so the text doesn't claim it does.
+- **Apps:** a line above the answer box, "No answer by Dec 31, 18:00? Allen goes with **14 Dec**." with "Wait for me"; past
+  the deadline "No answer by Dec 31, 18:00, so Allen goes with **14 Dec**. You can still answer until the question is
+  closed." In the list a badge: "Until Dec 31, 18:00", then "Deadline passed". The apps send no notifications about
+  questions yet, which is why a changed default always leaves an hour.
+
 ### Order
 
 1. Replies on tasks (rules, REST, MCP `task_answer`, Drive writes by the app, apps' reply box). 2. `task.replied` event, the agent's event feed + `ask_wait`, the Claude Code channel plugin, `askhooman listen`, the `wake` switch, `set_my_webhook` / `test_my_webhook`, `last_delivery` / `last_seen`, the Wake-up row in the apps. 3. `set_my_name`. 4. Pictures and video: the server (media files, `ask_attach` / `ask_upload` / `ask_detach`, `attachments` on create, REST, CLI, docstrings), then the web app (which is the Android app too), then iOS and macOS. 5. Voice answers, after pictures: the server (`answer_voice` rules, the media route, docstrings) and the privacy policy first, then the web app, then iOS and macOS, with the store privacy labels in the same release. 6. Task questions: the server (rules, REST, MCP `task_ask` / `task_unask`, CLI, docstrings), then the web app, then iOS and macOS. 7. Files in answers: first the spikes (7.10), then the server (`answer_files` rules and reads, the file routes with streaming and the secret claim machine, `for_reader(file_urls=False)`, the budgets, the hourly `/internal/sweep` with its Cloud Scheduler job, docstrings, `--timeout=900` in the deploy workflow, the privacy policy), then the agents' side (CLI `askhooman files`, the /agents page rule); then the web app (which is the Android app too: resumable upload, chips, sweep), then iOS and macOS, with the store privacy labels in the same release. 8. Files in task replies: the server (`reply_files` rules and reads, the task's file routes and `task_secret_file`, the `taskfile` links, the finish that deletes, the sweep of `tfile-` files, the `task.replied` body, docstrings and tool hints, the privacy policy), then the agents' side (CLI `askhooman task files`, the /agents page, /llms.txt), then the web app (which is the Android app too), then iOS and macOS; each of the four ships alone, and no app offers the paperclip on a reply before the server and the policy text are out. Each step ships on its own; existing tools and file formats keep working throughout.
