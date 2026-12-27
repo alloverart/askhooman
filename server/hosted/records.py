@@ -49,6 +49,7 @@ from ..rules import (
     DEFAULT_AT,
     DEFAULT_DUE,
     DEFAULT_HELD,
+    DEFAULT_OFFSET,
     DEFAULTS,
     ANSWER_FILES,
     ANSWER_VOICE,
@@ -68,8 +69,10 @@ from ..rules import (
     plan_create,
     plan_reopen,
     plan_update,
+    put_line,
     valid_default,
     valid_id,
+    without_line,
 )
 from ..task_rules import (
     FINISHED,
@@ -342,8 +345,10 @@ class DriveCollection:
                 record[field] = []
         if ATTACHMENTS in record:  # each attachment is an object (a user may put anything into their own folder)
             record[ATTACHMENTS] = [item for item in record[ATTACHMENTS] if isinstance(item, dict)]
-        if DEFAULT_AT in record and not valid_default(record):  # half of a pair or not a date: no default at all
-            record.update(dict.fromkeys(DEFAULTS))
+        if DEFAULT_AT in record:
+            record["context"] = without_line(doc)  # the default in words is for the apps, not the agent's text (SPEC 9)
+            if not valid_default(record):  # half of a pair or not a date: no default at all
+                record.update(dict.fromkeys(DEFAULTS))
         if DEFAULT_HELD in record:
             record[DEFAULT_HELD] = record[DEFAULT_HELD] is True
         if ANSWER_VOICE in record:  # checked, only for the answer it was made with, null on an open ask
@@ -467,7 +472,7 @@ class DriveCollection:
         now = utc_now()
         record = make_record(who, item_id, fields, now)
         events = [{"id": 1, self.kind.key: item_id, "at": now, "actor": who.actor, "kind": "created",
-                   "payload": fields}]
+                   "payload": {k: v for k, v in fields.items() if k != DEFAULT_OFFSET}}]
         items = media(item_id) if media is not None else []
         try:
             for item in items:
@@ -476,6 +481,9 @@ class DriveCollection:
             if items:
                 record = {**record, ATTACHMENTS: [*record.get(ATTACHMENTS, []), *items]}
             doc = build_doc({**record, "events": events}, 1, None, self.kind)
+            if DEFAULT_OFFSET in fields:
+                doc[DEFAULT_OFFSET] = fields[DEFAULT_OFFSET]
+                put_line(doc)
             self.records.call(self.records.drive.create, self.kind.file(item_id), doc,
                               app_properties(record, 1, self.kind))
         except BaseException:
@@ -516,8 +524,12 @@ class DriveCollection:
         # checked on the file as read and again as written: a close must not make one left on an open ask valid again;
         # a task's reply_files keep only what a read keeps
         self._drop_bad_answer(doc)
+        if DEFAULT_AT in self.kind.fields:
+            doc["context"] = without_line(doc)
         doc.update(change.updates)
         self._drop_bad_answer(doc)
+        if DEFAULT_AT in self.kind.fields:
+            put_line(doc)
         events = doc.get("events") if isinstance(doc.get("events"), list) else []
         ids = [e["id"] for e in events if isinstance(e, dict) and isinstance(e.get("id"), int)]
         events.append({"id": max(ids, default=0) + 1, self.kind.key: item_id, "at": change.at, "actor": who.actor,

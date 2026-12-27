@@ -42,6 +42,8 @@ DEFAULT_AT = "default_at"
 DEFAULT_DUE = "default_due"  # derived for the reader, never written
 DEFAULTS = (DEFAULT_ANSWER, DEFAULT_AT)
 DEFAULT_ANSWER_MAX = 300
+DEFAULT_LINE = "default_line"  # in the file only: the deadline in words, the first line of `context` (SPEC section 9)
+DEFAULT_OFFSET = "default_offset"  # in the file only: minutes east of UTC the agent wrote the deadline in
 DEFAULT_HELD = "default_held"  # the user took the default off in an app («Wait for me»): only the apps write it
 DEFAULT_MIN_AHEAD = timedelta(hours=1)  # from every change of the pair: the user must have the time to see it
 DEFAULT_MAX_AHEAD = timedelta(days=90)
@@ -208,6 +210,45 @@ def default_due(ask: dict, now: str) -> bool:
     return _moment(ask[DEFAULT_AT]) <= _moment(now)
 
 
+def _offset(value: str) -> int:
+    """Minutes east of UTC in a default_at that _default_at accepted: the line names the time as the agent wrote it."""
+    return int(datetime.fromisoformat(value.strip()).utcoffset().total_seconds() // 60)
+
+
+def default_line(ask: dict) -> str | None:
+    """The default in words, for apps that don't know the two fields: they show the question's text and nothing else."""
+    if ask.get("status") != "open" or ask.get(DEFAULT_AT) is None or not valid_default(ask):
+        return None
+    offset = ask.get(DEFAULT_OFFSET)
+    if isinstance(offset, bool) or not isinstance(offset, int) or abs(offset) >= 24 * 60:
+        offset = 0
+    at = _moment(ask[DEFAULT_AT]).astimezone(timezone(timedelta(minutes=offset)))
+    hours, minutes = divmod(abs(offset), 60)
+    zone = f"UTC{'+' if offset > 0 else '-'}{hours}{f':{minutes:02d}' if minutes else ''}" if offset else "UTC"
+    answer = " ".join(ask[DEFAULT_ANSWER].split())
+    answer += "" if answer.endswith((".", "!", "?", "…")) else "."
+    return (f"If you don't answer by {at:%a} {at.day} {at:%b}, {at:%H:%M} ({zone}): {answer} "
+            "To stop this, answer the question.")
+
+
+def without_line(ask: dict) -> str | None:
+    """The question's text as the agent wrote it."""
+    context, line = ask.get("context"), ask.get(DEFAULT_LINE)
+    if isinstance(context, str) and isinstance(line, str) and line and context.startswith(line):
+        return context[len(line):].lstrip("\n") or None
+    return context
+
+
+def put_line(ask: dict) -> None:
+    """Write the line anew into a file's content: gone with the default, an answer or a close."""
+    context, line = ask.get("context"), default_line(ask)
+    if line is None:
+        ask.pop(DEFAULT_LINE, None)
+        ask.pop(DEFAULT_OFFSET, None)
+        return
+    ask.update({DEFAULT_LINE: line, "context": f"{line}\n\n{context}" if context else line})
+
+
 def clean_fields(data: dict, partial: bool = False, defaults: bool = False) -> dict:
     """Validate and normalise editable fields. With partial=True only the keys present are checked. `defaults`: the
     bridge stores a default answer (hosted); without it the two fields are unknown, as they always were."""
@@ -256,7 +297,8 @@ def plan_create(who: Identity, data: dict, now: str | None = None) -> dict:
     if now is not None:
         check_default(fields[DEFAULT_ANSWER], fields[DEFAULT_AT], now)
         if fields[DEFAULT_AT] is None:
-            fields = {k: v for k, v in fields.items() if k not in DEFAULTS}
+            return {k: v for k, v in fields.items() if k not in DEFAULTS}
+        fields[DEFAULT_OFFSET] = _offset(data[DEFAULT_AT])
     return fields
 
 
@@ -284,6 +326,8 @@ def plan_update(who: Identity, data: dict, load: Loader, now: str, defaults: boo
     if not changes:
         return ask, None
     updates = {f: v["to"] for f, v in changes.items()}
+    if updates.get(DEFAULT_AT) is not None:
+        updates[DEFAULT_OFFSET] = _offset(data[DEFAULT_AT])
     updates["updated_at"] = now
     return ask, Change(updates, "edited", {"changes": changes}, now)
 

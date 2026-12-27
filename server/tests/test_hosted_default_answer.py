@@ -55,6 +55,28 @@ def test_an_ask_without_a_default_is_what_it_was():
         rules.plan_create(AGENT, {**BASE, "default_answer": "14 Dec", "default_at": "2026-12-28T18:00:00Z"})
 
 
+def test_the_line_for_apps_that_dont_know_the_fields():
+    """An app from before the feature shows the question's text only: the default is its first line in the file."""
+    ask = {"status": "open", "default_answer": "Take the 14th", "default_at": "2027-01-01T17:00:00.000Z", "context": "Venue: loft"}
+    line = "If you don't answer by Fri 1 Jan, 18:00 (UTC+1): Take the 14th. To stop this, answer the question."
+    file = {**ask, "default_offset": 60}
+    rules.put_line(file)
+    assert file["context"] == line + "\n\nVenue: loft" and file["default_line"] == line
+    assert rules.without_line(file) == "Venue: loft"
+    for offset, zone in ((330, "22:30 (UTC+5:30)"), (-480, "09:00 (UTC-8)"), (0, "17:00 (UTC)"), ("x", "17:00 (UTC)"),
+                         (True, "17:00 (UTC)"), (9999, "17:00 (UTC)")):
+        assert f"Fri 1 Jan, {zone}: " in rules.default_line({**ask, "default_offset": offset})
+    assert rules.default_line({**ask, "default_answer": "Go with\nblue!"}).endswith(": Go with blue! To stop this, answer the question.")
+    bare = {**ask, "context": None}
+    rules.put_line(bare)
+    assert bare["context"] == bare["default_line"] and rules.without_line(bare) is None
+    for off in ({"status": "answered"}, {"status": "closed"}, {"default_at": None, "default_answer": None}, {"default_at": "Friday"}):
+        gone = {**ask, "default_offset": 60, "default_line": "old", **off}
+        rules.put_line(gone)
+        assert gone["context"] == "Venue: loft" and not {"default_line", "default_offset"} & set(gone)
+    assert rules.without_line({"context": "Edited by hand", "default_line": line}) == "Edited by hand"
+
+
 def stored(**extra) -> dict:
     fields = rules.plan_create(AGENT, {**BASE, "default_answer": "14 Dec", "default_at": "2026-12-28T18:00:00Z"}, NOW)
     return {**hosted_records.new_hosted_record(AGENT, 1, fields, NOW), **extra}
@@ -166,6 +188,47 @@ def test_an_agent_sets_it_reads_it_due_and_closes(hosted, google, monkeypatch):
     closed = mcp(hosted, token, "ask_close", id=ask["id"], resolution="No answer by the deadline: took the 14th")
     assert closed["status"] == "closed" and closed["answer"] is None and closed["default_due"] is False
     assert mcp(hosted, token, "ask_get", id=ask["id"])["events"][-1]["payload"]["by_default"] is True
+
+
+def test_the_file_carries_the_default_in_words_and_the_agent_never_sees_it(hosted, google):
+    token, drive = agent_token(hosted, google), google.drive(DENIS_SUB)
+    file = lambda i: json.loads(drive.file(f"ask-{i}.json")["content"])  # noqa: E731
+    when = datetime.now(timezone(timedelta(hours=5))) + timedelta(hours=30)
+    said = f"If you don't answer by {when:%a} {when.day} {when:%b}, {when:%H:%M} (UTC+5): "
+    clean = lambda got: (got["context"], [k for k in got if k in ("default_line", "default_offset")])  # noqa: E731
+    ask = mcp(hosted, token, "ask_create", **BASE, context="Venue: loft", default_answer="14 Dec", default_at=when.isoformat())
+    i = ask["id"]
+    assert clean(ask) == ("Venue: loft", [])
+    assert file(i)["context"] == said + "14 Dec. To stop this, answer the question.\n\nVenue: loft"
+    got = mcp(hosted, token, "ask_get", id=i)
+    assert clean(got) == ("Venue: loft", []) and "default_offset" not in got["events"][0]["payload"]
+    # every write puts the line anew: other words, another text, a title only
+    edited = mcp(hosted, token, "ask_update", id=i, default_answer="15 Dec")
+    assert clean(edited) == ("Venue: loft", []) and file(i)["context"].startswith(said + "15 Dec.")
+    edited = mcp(hosted, token, "ask_update", id=i, context="Venue: roof")
+    assert clean(edited) == ("Venue: roof", [])
+    assert file(i)["events"][-1]["payload"]["changes"] == {"context": {"from": "Venue: loft", "to": "Venue: roof"}}
+    mcp(hosted, token, "ask_update", id=i, title="Which day?")
+    assert file(i)["context"] == said + "15 Dec. To stop this, answer the question.\n\nVenue: roof"
+    mcp(hosted, token, "ask_update", id=i, default_at=(when.astimezone(timezone.utc) + timedelta(hours=1)).isoformat())
+    assert "(UTC): 15 Dec." in file(i)["context"]
+    mcp(hosted, token, "ask_update", id=i, default_answer="", default_at="")
+    assert file(i)["context"] == "Venue: roof" and not {"default_line", "default_offset"} & set(file(i))
+
+
+def test_the_line_is_gone_after_wait_for_me_an_answer_and_a_close(hosted, google):
+    token, drive = agent_token(hosted, google), google.drive(DENIS_SUB)
+    new = lambda: mcp(hosted, token, "ask_create", **BASE, default_answer="14 Dec", default_at=at(hours=2))["id"]  # noqa: E731
+    held, answered, closed, plain = new(), new(), new(), mcp(hosted, token, "ask_create", title="No default?")["id"]
+    rewrite(drive, held, default_answer=None, default_at=None, default_held=True)  # an app that left the line in
+    rewrite(drive, answered, status="answered", answer="15 Dec", answered_at=z(at(hours=0)))
+    mine = {a["id"]: a for a in mcp(hosted, token, "asks_mine")["asks"]}
+    assert mine[held]["context"] is None and mine[answered]["context"] is None
+    for i in (held, answered, closed):
+        assert mcp(hosted, token, "ask_close", id=i)["context"] is None
+        doc = json.loads(drive.file(f"ask-{i}.json")["content"])
+        assert doc["context"] is None and not {"default_line", "default_offset"} & set(doc)
+    assert not {"default_line", "default_offset"} & set(json.loads(drive.file(f"ask-{plain}.json")["content"]))
 
 
 def test_the_feed_knows_the_deadline_until_it_is_removed(hosted, google):

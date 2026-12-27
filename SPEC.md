@@ -1967,6 +1967,13 @@ A question waits forever today, so one missed question stops the work. An agent 
   an id and a time, no text) and turn into events when the feed is read, so a held poll fires on time without a scheduler.
   An agent with a webhook gets it from the hourly sweep, up to an hour late. A deadline that was moved, removed, or whose
   ask was answered or closed meanwhile sends nothing or one spare wake-up: the ask itself is the truth.
+- **Apps that don't know the fields** (released before 27.12.2026: App Store 1.0.7) show the question's text only, so the
+  file carries the default there too: while it is on, the first line of `context` in the file is "If you don't answer by
+  Fri 1 Jan, 18:00 (UTC+1): Take the 14th. To stop this, answer the question." (the time as the agent wrote it), then an
+  empty line and the agent's text. The same line is in the file's `default_line`, its offset in `default_offset`. The bridge
+  writes the line anew on every write and takes it out with the default, an answer or a close; REST and MCP return the
+  text without it, and neither field. An app that knows the fields hides a first line equal to `default_line`, and
+  "Wait for me" takes it out of the file.
 - **What it is for** (in the tool's description, reviewed 27.12.2026 against OpenAI's plugin guidelines): small steps that
   are easy to undo. The description tells the agent not to set a default for money, messages to other people, publishing,
   deleting, giving access or anything hard to undo. The bridge can't check that, so the text doesn't claim it does.
