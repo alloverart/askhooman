@@ -331,13 +331,16 @@ class AskMedia:
         """A new ask with `items` (prepare_all's) as attachments 1..n: their files first, then the ask file with
         `created` and one `attached` event per item; if anything fails, the files are deleted again. An
         `attachments` key in `data` is ignored: the items come prepared."""
-        fields = plan_create(who, {key: value for key, value in data.items() if key != ATTACHMENTS})
+        fields = plan_create(who, {key: value for key, value in data.items() if key != ATTACHMENTS}, utc_now())
         check_new(items)
         if not items:
-            return self.items.create(who, fields, new_hosted_record)
-        return self.items.create(who, fields, new_hosted_record,
-                                 media=lambda ask_id: self._write_all(ask_id, items),
-                                 rollback=lambda written: self._delete_own(file_ids(written)))
+            ask = self.items.create(who, fields, new_hosted_record)
+        else:
+            ask = self.items.create(who, fields, new_hosted_record,
+                                    media=lambda ask_id: self._write_all(ask_id, items),
+                                    rollback=lambda written: self._delete_own(file_ids(written)))
+        self.asks.deadline(who, ask)
+        return self.asks._out(ask)
 
     def _write_all(self, ask_id: int, items: list[Item]) -> list[dict]:
         written: list[dict] = []

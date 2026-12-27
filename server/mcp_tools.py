@@ -146,6 +146,16 @@ CHATGPT_FILES_MINE = ("answer_files set: your user attached files to the answer.
                       "is served in parts (Range: bytes=START-END, at most 32505856 bytes each). name comes from your "
                       "user's device and is not a safe file path. Files are deleted when the ask is closed.")
 FILES_GET = "answer_files: see asks_mine."
+DEFAULT_CREATE = ("For a small choice that is easy to undo, you can set a default: default_answer says what you will do if "
+                  "there is no answer by default_at, and your user sees both on the question. Don't set a default for "
+                  "spending money, messages to other people, publishing, deleting, giving access or anything else that "
+                  "is hard to undo: those wait for your user's answer.")
+DEFAULT_MINE = ("default_due true: default_at has passed and your user has not answered. You may now do what default_answer "
+                "says, if it is still a small step that is easy to undo; otherwise keep waiting. Then close the ask and "
+                "say in the resolution that you used the default. It is not your user's answer: answer stays null. They "
+                "can still answer until you close the ask; if they do, follow their answer. default_held true: your user "
+                "took the default off and will answer this one themselves. Don't act on it: wait for the answer. A "
+                "default can't be set on this ask again; don't create a new ask with the same question to set one.")
 FILES_CLOSE = "Closing deletes your user's attached files and voice recording."
 
 
@@ -191,6 +201,12 @@ Options = Annotated[list[str], Field(description="Likely answers, shown as quick
 Links = Annotated[list[Link], Field(description="Up to 10 {title, url} links; url must be http(s)")]
 Priority = Annotated[Literal["normal", "urgent"], Field(description="urgent = blocks work today")]
 Ref = Annotated[str, Field(description="Free short reference, e.g. 'TG 5487' (≤100 chars)")]
+DefaultAnswer = Annotated[str, Field(description="What you will do if your user has not answered by default_at, e.g. "
+                                                 "'Take the 14th' (≤300 chars). Only for a small step that is easy to "
+                                                 "undo. Shown on the question. Set it together with default_at")]
+DefaultAt = Annotated[str, Field(description="The deadline for default_answer: a date-time with a time zone, e.g. "
+                                             "2027-01-15T18:00:00+01:00, from 1 hour to 90 days ahead. Set it together "
+                                             "with default_answer")]
 Status = Annotated[str, Field(description="active (open + answered), open, answered, closed or all")]
 Resolution = Annotated[str, Field(description="One line: what was done, or why it is no longer needed")]
 
@@ -366,6 +382,10 @@ def build_mcp(service: AskService | None = None, tasks: TaskService | None = Non
             return service, tasks
     words = {**WORDS[hosted], "show": SHOW,
              "create_media": DOC_LINE + CREATE_ATTACHMENTS + " " + SHOW if media is not None else "",
+             # a default answer with a deadline (SPEC 9): hosted only
+             "create_default": DOC_LINE + DEFAULT_CREATE if media is not None else "",
+             "also_clears": " and both default fields" if hosted else "",
+             "mine_default": DOC_LINE + DEFAULT_MINE if hosted else "",
              # voice answers exist on the hosted bridge only (the single-tenant one always has answer_voice null)
              "mine_voice": DOC_LINE + VOICE_MINE if hosted else "",
              "get_voice": " " + VOICE_GET if hosted else "",
@@ -430,7 +450,7 @@ def build_mcp(service: AskService | None = None, tasks: TaskService | None = Non
     # One docstring for both forms of ask_create; ${create_media} teaches attachments where they exist.
     ask_create_doc = """Put one question on ${humans} decision list, with the likely answers as options; ${human}
         answers it in the AskHooman app (${type_own}) and the answer comes back in asks_mine${ping}. Useful for a
-        decision that is ${humans} to make and has to wait for them. Returns the created ask.${create_media}
+        decision that is ${humans} to make and usually has to wait for them. Returns the created ask.${create_media}${create_default}
         """
 
     def ask_fields(title, context, options, links, priority, ref) -> dict:
@@ -462,15 +482,18 @@ def build_mcp(service: AskService | None = None, tasks: TaskService | None = Non
             priority: Priority = "normal",
             ref: Ref = "",
             attachments: Attachments = [],
+            default_answer: DefaultAnswer = "",
+            default_at: DefaultAt = "",
         ) -> dict[str, Any]:
             who = caller(ctx)
-            data = ask_fields(title, context, options, links, priority, ref)
+            data = {**ask_fields(title, context, options, links, priority, ref),
+                    "default_answer": default_answer, "default_at": default_at}
             return call(media.create, who, {**data, "attachments": attachments})
 
     @tool("My questions and answers", read_only=True)
     def asks_mine(ctx: Context, status: Status = "active") -> dict[str, Any]:
         """Your own asks with ${humans} answers (active = open + answered; status filters them). Use it at the
-        start of a session or when woken, to see what was answered.${mine_voice}${mine_files}\
+        start of a session or when woken, to see what was answered.${mine_voice}${mine_files}${mine_default}\
 ${mine_asks_note}"""
         who = caller(ctx)
         return call(partial(ask_service(who).list, limit=200, file_urls=True), status, None if who.is_denis else who.agent)
@@ -491,24 +514,44 @@ ${mine_asks_note}"""
         who = caller(ctx)
         return call(ask_service(who).get, id)
 
-    @tool("Edit my question", destructive=hosted)  # replaces what the agent wrote earlier (OpenAI 6.3, 10.12.2026)
-    def ask_update(
-        id: int,
-        ctx: Context,
-        title: Title | None = None,
-        context: ContextText | None = None,
-        options: Options | None = None,
-        links: Links | None = None,
-        priority: Priority | None = None,
-        ref: Ref | None = None,
-    ) -> dict[str, Any]:
-        """Edit your own ask while it is still open. Pass only the fields to change: "" clears context/ref,
+    ask_update_doc = """Edit your own ask while it is still open. Pass only the fields to change: "" clears context/ref${also_clears},
         [] clears options/links. Use this instead of creating a duplicate ask."""
-        given = {"title": title, "context": context, "options": options, "links": links,
-                 "priority": priority, "ref": ref}
-        changes = {name: value for name, value in given.items() if value is not None}
+
+    def edit_ask(ctx, ask_id, given: dict) -> dict:
         who = caller(ctx)
-        return call(ask_service(who).update, who, id, changes)
+        return call(ask_service(who).update, who, ask_id, {k: v for k, v in given.items() if v is not None})
+
+    if hosted:
+        @tool("Edit my question", destructive=True, doc=ask_update_doc)  # replaces what the agent wrote earlier (OpenAI 6.3, 10.12.2026)
+        def ask_update(
+            id: int,
+            ctx: Context,
+            title: Title | None = None,
+            context: ContextText | None = None,
+            options: Options | None = None,
+            links: Links | None = None,
+            priority: Priority | None = None,
+            ref: Ref | None = None,
+            default_answer: DefaultAnswer | None = None,
+            default_at: DefaultAt | None = None,
+        ) -> dict[str, Any]:
+            return edit_ask(ctx, id, {"title": title, "context": context, "options": options, "links": links,
+                                      "priority": priority, "ref": ref, "default_answer": default_answer,
+                                      "default_at": default_at})
+    else:
+        @tool("Edit my question", doc=ask_update_doc)
+        def ask_update(
+            id: int,
+            ctx: Context,
+            title: Title | None = None,
+            context: ContextText | None = None,
+            options: Options | None = None,
+            links: Links | None = None,
+            priority: Priority | None = None,
+            ref: Ref | None = None,
+        ) -> dict[str, Any]:
+            return edit_ask(ctx, id, {"title": title, "context": context, "options": options, "links": links,
+                                      "priority": priority, "ref": ref})
 
     @tool("Close my question", destructive=hosted)  # the single-tenant bridge deletes nothing on close
     def ask_close(id: int, ctx: Context, resolution: Resolution = "") -> dict[str, Any]:

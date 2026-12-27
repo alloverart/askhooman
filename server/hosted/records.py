@@ -46,6 +46,10 @@ from ..db import utc_now
 from ..drive import FILE_FIELDS, DriveBadFile, DriveClient, DriveError, DriveNotFound, parse_name
 from ..mirror import ASK, TASK, Kind, app_properties, build_doc
 from ..rules import (
+    DEFAULT_AT,
+    DEFAULT_DUE,
+    DEFAULT_HELD,
+    DEFAULTS,
     ANSWER_FILES,
     ANSWER_VOICE,
     STATUS_FILTERS,
@@ -57,12 +61,14 @@ from ..rules import (
     ask_order,
     check_list_args,
     count_by_status,
+    default_due,
     new_record,
     plan_answer,
     plan_close,
     plan_create,
     plan_reopen,
     plan_update,
+    valid_default,
     valid_id,
 )
 from ..task_rules import (
@@ -101,14 +107,16 @@ ASK_STATUSES = ("open", "answered", "closed")
 TASK_STATUSES = OPEN + FINISHED
 ATTACHMENTS = "attachments"
 # the hosted bridge's ask and task
-HOSTED_ASK = dataclasses.replace(ASK, fields=(*ASK.fields, ANSWER_VOICE, ANSWER_FILES, ATTACHMENTS))
+HOSTED_ASK = dataclasses.replace(ASK, fields=(*ASK.fields, *DEFAULTS, DEFAULT_HELD, ANSWER_VOICE, ANSWER_FILES, ATTACHMENTS))
 HOSTED_TASK = dataclasses.replace(TASK, fields=(*TASK.fields, REPLY_FILES))
 
 
 def new_hosted_record(who: Identity, ask_id: int, fields: dict, now: str) -> dict:
     """A fresh open ask as the hosted REST returns it: rules.new_record plus `answer_voice` (null) and `answer_files` ([]: only an answer from
     the apps sets them) and `attachments` (empty until the media service adds the files)."""
-    return {**new_record(who, ask_id, fields, now), ANSWER_VOICE: None, ANSWER_FILES: [], ATTACHMENTS: []}
+    return {**new_record(who, ask_id, fields, now), **{f: fields.get(f) for f in DEFAULTS},
+            DEFAULT_HELD: False,
+            ANSWER_VOICE: None, ANSWER_FILES: [], ATTACHMENTS: []}
 
 
 def new_hosted_task_record(who: Identity, task_id: int, fields: dict, now: str) -> dict:
@@ -156,6 +164,7 @@ class DrivePool:
         self._cache_bytes = 0
         self._lock = threading.Lock()
         self._stripes = [threading.Lock() for _ in range(LOCK_STRIPES)]
+        self.on_deadline = None  # (who, ask id, default_at | None): the agent's feed, set by app.py (SPEC 9)
         self.executor = ThreadPoolExecutor(max_workers=DOWNLOAD_THREADS, thread_name_prefix="drive-dl")
 
     def client(self, sub: str) -> DriveClient:
@@ -333,6 +342,10 @@ class DriveCollection:
                 record[field] = []
         if ATTACHMENTS in record:  # each attachment is an object (a user may put anything into their own folder)
             record[ATTACHMENTS] = [item for item in record[ATTACHMENTS] if isinstance(item, dict)]
+        if DEFAULT_AT in record and not valid_default(record):  # half of a pair or not a date: no default at all
+            record.update(dict.fromkeys(DEFAULTS))
+        if DEFAULT_HELD in record:
+            record[DEFAULT_HELD] = record[DEFAULT_HELD] is True
         if ANSWER_VOICE in record:  # checked, only for the answer it was made with, null on an open ask
             record[ANSWER_VOICE] = clean_voice(record[ANSWER_VOICE], record.get("answered_at"), record.get("status"))
         if ANSWER_FILES in record:  # the same for the files: checked, this answer's, [] on an open ask
@@ -548,7 +561,8 @@ class HostedAsks:
 
     def _out(self, ask: dict, file_urls: bool = False) -> dict:
         """The ask as the reader gets it; its normal files carry links only with `file_urls` (ask_get, asks_mine): not
-        in the everyone's view and not in what a write returns (SPEC 7.4)."""
+        in the everyone's view and not in what a write returns (SPEC 7.4). `default_due` is derived here (SPEC 9)."""
+        ask = {**ask, DEFAULT_DUE: default_due(ask, utc_now())}
         if self.links is None:
             return ask
         return for_reader(ask, self.links, self.reader, file_links=self.file_links if file_urls else None)
@@ -563,10 +577,26 @@ class HostedAsks:
 
     def create(self, who: Identity, data: dict) -> dict:
         """An ask without attachments; with them, attachments.AskMedia.create writes the files first."""
-        return self._out(self.items.create(who, plan_create(who, data), new_hosted_record))
+        ask = self.items.create(who, plan_create(who, data, utc_now()), new_hosted_record)
+        self.deadline(who, ask)
+        return self._out(ask)
 
     def update(self, who: Identity, ask_id: int, data: dict) -> dict:
-        return self._out(self.items.mutate(who, ask_id, lambda load: plan_update(who, data, load, utc_now())))
+        ask = self.items.mutate(who, ask_id, lambda load: plan_update(who, data, load, utc_now(), defaults=True))
+        if any(f in data for f in DEFAULTS):
+            self.deadline(who, ask)
+        return self._out(ask)
+
+    def deadline(self, who: Identity, ask: dict) -> None:
+        """Tell the agent's feed when to wake it for this ask (SPEC 9). Only a wake-up: the ask is already written, so
+        a store that is down costs the agent the wake-up and nothing else."""
+        note = self.items.records.pool.on_deadline
+        if note is None or who.is_denis:
+            return
+        try:
+            note(who, ask["id"], ask.get(DEFAULT_AT) if ask["status"] == "open" else None)
+        except Exception as exc:
+            log.warning("hosted: could not note the deadline of ask #%s: %s", ask["id"], type(exc).__name__)
 
     def answer(self, who: Identity, ask_id: int, answer) -> dict:
         ask = self.items.mutate(who, ask_id, lambda load: plan_answer(who, answer, load, utc_now()))
@@ -599,6 +629,8 @@ class HostedAsks:
             return current, change
 
         ask = self.items.mutate(who, ask_id, planned)
+        if ask.get(DEFAULT_AT):  # closed: no wake-up; reopened: the deadline counts again
+            self.deadline(who, ask)
         voice = ended.get("voice")
         if voice is not None and voice["file_id"] is not None:
             self._delete_recording(ask_id, voice["file_id"])

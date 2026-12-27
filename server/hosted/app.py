@@ -41,6 +41,7 @@ from .attachments import AskMedia
 from .clients import CimdResolver
 from .config import HostedSettings
 from .crypto import Keyring
+from .deadlines import wake_due
 from .feed import EventFeed, add_feed_route
 from .files_api import add_file_routes, is_content_path, secret_file_tool, task_secret_file_tool
 from .google import GoogleError, GoogleOAuth
@@ -64,6 +65,7 @@ from .webhooks import WebhookSender
 log = logging.getLogger("asks.hosted")
 
 SWEEP_BUDGET = 600.0  # seconds a run works, files included: the deploy's request timeout is 900
+DEADLINES_BUDGET = 60.0  # seconds of a sweep for the webhook wake-ups of passed deadlines
 SWEEP_LIMIT = 20  # users per slice
 SWEEP_BEHIND_RUNS = 2  # runs in a row that end with users left before the sweep says it is falling behind
 
@@ -183,6 +185,7 @@ def create_hosted_app(settings: HostedSettings | None = None, *, store=None, htt
     limiter = RateLimiter()
     pool = DrivePool(accounts, settings.web_client_id, settings.web_client_secret, http,
                      link_url=f"{settings.public_url}/oauth/link")
+    pool.on_deadline = lambda who, ask_id, at: feed.set_due(who.agent_id, ask_id, at)
     webhooks = webhooks or WebhookSender(public_http)
     if webhooks.on_result is None:  # each delivery's outcome becomes the agent's last_delivery
         webhooks.on_result = accounts.record_delivery
@@ -328,6 +331,14 @@ def create_hosted_app(settings: HostedSettings | None = None, *, store=None, htt
             limit = SWEEP_LIMIT
         started = time.monotonic()
         deadline, totals = started + SWEEP_BUDGET, {}
+        if scheduled:  # agents with a webhook hear of a passed deadline here (SPEC 9)
+            try:
+                due = await anyio.to_thread.run_sync(
+                    wake_due, store, accounts, pool, feed, webhooks, voice_links, started + DEADLINES_BUDGET)
+                if due:
+                    totals["default_due"] = due
+            except Exception as exc:  # the files are swept whatever happened to the wake-ups
+                log.warning("hosted sweep: deadlines failed: %s", type(exc).__name__)
         # a bare POST (Cloud Scheduler) resumes where the last run stopped: the cursor is kept in the store
         cursor = explicit or ((await anyio.to_thread.run_sync(store.get, "sweep", "cursor")) or {}).get("cursor")
         users = await anyio.to_thread.run_sync(store.all, "users")  # once per request; the slices are cut from it

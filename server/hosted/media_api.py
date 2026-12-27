@@ -236,7 +236,7 @@ class MediaService:
         items = data.pop(ATTACHMENTS, None)
         if items is None or items == []:
             return self.media_for(who).asks.create(who, data)
-        plan_create(who, data)
+        plan_create(who, data, utc_now())
         items = attachment_list(items)
         with self.guard.hold(who, len(items), CREATE_SLOTS if any(map(fetches, items)) else 0):
             prepared = prepare_all(items, self.http)

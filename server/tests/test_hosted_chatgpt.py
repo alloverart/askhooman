@@ -35,8 +35,9 @@ DESTRUCTIVE = {"ask_detach", "ask_close", "ask_attach", "ask_upload", "set_my_we
 # task_secret_file is new. Changed on 02.12.2026 for the Anthropic Directory Review (SPEC 7.8 «No pages, no orders»):
 # the instructions say when the tools are useful, with no session-start order, no plugin and no link to /agents;
 # ask_create, ask_attach and set_my_webhook lose «instead of asking in a chat» and «API details: /llms.txt».
+# Changed on 27.12.2026 for a default answer with a deadline (SPEC 9): ask_create, asks_mine and ask_update speak of it.
 INSTRUCTIONS_SHA256 = "bdbc8d7a3c12534ac36843d5edffe1d3daec8a8424de4b1513f3f416dccc7231"
-TEXTS_SHA256 = "da50c311ba631cfbf1931486e422045d966f6ed0b1e21d6710103e17424d7386"
+TEXTS_SHA256 = "cf79934b3ef6ac37f29887c07ac9c7038e43f60147f50d4586031262a24c2bf0"
 
 # ChatGPT's own words where the others' speak of secret files
 CHATGPT_ASKS_MINE_FILES = (

@@ -11,6 +11,7 @@ append), or None when nothing changes.
 
 import re
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Callable
 from urllib.parse import urlsplit
 
@@ -35,6 +36,15 @@ CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 PRIORITIES = ("normal", "urgent")
 EDITABLE = ("title", "context", "options", "links", "priority", "ref")
+# A default answer with a deadline (SPEC section 9), hosted bridge only: both set or both null.
+DEFAULT_ANSWER = "default_answer"
+DEFAULT_AT = "default_at"
+DEFAULT_DUE = "default_due"  # derived for the reader, never written
+DEFAULTS = (DEFAULT_ANSWER, DEFAULT_AT)
+DEFAULT_ANSWER_MAX = 300
+DEFAULT_HELD = "default_held"  # the user took the default off in an app («Wait for me»): only the apps write it
+DEFAULT_MIN_AHEAD = timedelta(hours=1)  # from every change of the pair: the user must have the time to see it
+DEFAULT_MAX_AHEAD = timedelta(days=90)
 STATUS_FILTERS = {
     "active": ("open", "answered"),
     "open": ("open",),
@@ -159,9 +169,49 @@ def _priority(value) -> str:
     return value
 
 
-def clean_fields(data: dict, partial: bool = False) -> dict:
-    """Validate and normalise editable fields. With partial=True only the keys present are checked."""
-    unknown = set(data) - set(EDITABLE)
+def _moment(value) -> datetime | None:
+    """A date-time with a time zone, or None if it isn't one."""
+    try:
+        at = datetime.fromisoformat(value.strip())
+    except (AttributeError, ValueError):
+        return None
+    return at.astimezone(timezone.utc) if at.tzinfo is not None else None
+
+
+def _default_at(value) -> str | None:
+    if value is None or value == "":
+        return None
+    at = _moment(value)
+    if at is None:
+        raise Invalid("default_at must be a date-time with a time zone, e.g. 2026-12-31T18:00:00+01:00")
+    return at.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def check_default(answer: str | None, at: str | None, now: str) -> None:
+    """Both or neither, and the deadline far enough ahead for the user to see the question (SPEC section 9)."""
+    if (answer is None) != (at is None):
+        raise Invalid("default_answer and default_at go together: set both, or clear both")
+    if at is not None and not DEFAULT_MIN_AHEAD <= _moment(at) - _moment(now) <= DEFAULT_MAX_AHEAD:
+        raise Invalid("default_at must be from 1 hour to 90 days ahead (counted from now on every change of the default)")
+
+
+def valid_default(ask: dict) -> bool:
+    """The pair as a file holds it: both null, or a text and a date (the user can put anything into their folder)."""
+    answer, at = ask.get(DEFAULT_ANSWER), ask.get(DEFAULT_AT)
+    return (answer is None and at is None) or (isinstance(answer, str) and bool(answer) and _moment(at) is not None)
+
+
+def default_due(ask: dict, now: str) -> bool:
+    """The deadline passed and the user has not answered: the agent may go on with default_answer."""
+    if ask.get("status") != "open" or ask.get(DEFAULT_AT) is None or not valid_default(ask):
+        return False
+    return _moment(ask[DEFAULT_AT]) <= _moment(now)
+
+
+def clean_fields(data: dict, partial: bool = False, defaults: bool = False) -> dict:
+    """Validate and normalise editable fields. With partial=True only the keys present are checked. `defaults`: the
+    bridge stores a default answer (hosted); without it the two fields are unknown, as they always were."""
+    unknown = set(data) - set(EDITABLE) - set(DEFAULTS if defaults else ())
     if unknown:
         raise Invalid(f"unknown fields: {', '.join(sorted(unknown))}")
     checks = {
@@ -172,6 +222,9 @@ def clean_fields(data: dict, partial: bool = False) -> dict:
         "priority": _priority,
         "ref": lambda v: _text(v, "ref", REF_MAX),
     }
+    if defaults:
+        checks[DEFAULT_ANSWER] = lambda v: _text(v, DEFAULT_ANSWER, DEFAULT_ANSWER_MAX)
+        checks[DEFAULT_AT] = _default_at
     return {
         field: check(data.get(field))
         for field, check in checks.items()
@@ -194,11 +247,17 @@ def check_list_args(filters: dict, status: str, agent, limit) -> tuple[tuple[str
 
 # ---------- transitions ----------
 
-def plan_create(who: Identity, data: dict) -> dict:
-    """The cleaned fields of a new ask (also the payload of its `created` event)."""
+def plan_create(who: Identity, data: dict, now: str | None = None) -> dict:
+    """The cleaned fields of a new ask (also the payload of its `created` event). `now` (hosted): a default answer is
+    allowed, and its two fields are in the result only when they are set, so other asks look as they always did."""
     if who.is_denis:
         raise Forbidden("only agents create asks; the human answers them")
-    return clean_fields(data)
+    fields = clean_fields(data, defaults=now is not None)
+    if now is not None:
+        check_default(fields[DEFAULT_ANSWER], fields[DEFAULT_AT], now)
+        if fields[DEFAULT_AT] is None:
+            fields = {k: v for k, v in fields.items() if k not in DEFAULTS}
+    return fields
 
 
 def new_record(who: Identity, ask_id: int, fields: dict, now: str) -> dict:
@@ -211,11 +270,17 @@ def new_record(who: Identity, ask_id: int, fields: dict, now: str) -> dict:
     }
 
 
-def plan_update(who: Identity, data: dict, load: Loader, now: str) -> tuple[dict, Change | None]:
-    fields = clean_fields(data, partial=True)
+def plan_update(who: Identity, data: dict, load: Loader, now: str, defaults: bool = False) -> tuple[dict, Change | None]:
+    fields = clean_fields(data, partial=True, defaults=defaults)
     ask = load()
     check_owner_open(who, ask)
-    changes = {f: {"from": ask[f], "to": v} for f, v in fields.items() if ask[f] != v}
+    changes = {f: {"from": ask.get(f), "to": v} for f, v in fields.items() if ask.get(f) != v}
+    if DEFAULT_AT in changes or DEFAULT_ANSWER in changes:
+        answer, at = (fields.get(f, ask.get(f)) for f in DEFAULTS)
+        if ask.get(DEFAULT_HELD) is True and (answer is not None or at is not None):
+            raise Conflict("your user took the default off this ask and will answer it: wait for the answer")
+        # a new wording counts like a new deadline: what the user saw is not what would happen any more
+        check_default(answer, at, now)
     if not changes:
         return ask, None
     updates = {f: v["to"] for f, v in changes.items()}
@@ -304,7 +369,10 @@ def plan_close(who: Identity, resolution, load: Loader, now: str) -> tuple[dict,
     if files:
         updates[ANSWER_FILES] = [{**f, "file_id": None, "deleted_at": now, "deleted_reason": "closed"}
                                  if f.get("file_id") is not None else f for f in files]
-    return ask, Change(updates, "closed", {"resolution": resolution, "previous_status": ask["status"]}, now)
+    payload = {"resolution": resolution, "previous_status": ask["status"]}
+    if not who.is_denis and default_due(ask, now):
+        payload["by_default"] = True
+    return ask, Change(updates, "closed", payload, now)
 
 
 def plan_reopen(who: Identity, load: Loader, now: str) -> tuple[dict, Change]:
