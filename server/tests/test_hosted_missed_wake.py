@@ -91,6 +91,18 @@ def poll(hosted, token: str, after: str | None = "0", wait: float = 0) -> dict:
     return page.json()
 
 
+def polled(hosted, token: str, count: int) -> list[dict]:
+    """The first `count` events, as an agent gets them: it polls on from the cursor. The first event answers a held poll
+    at once, so two that one look finds may come in one page or in two."""
+    got, cursor = [], "0"
+    for _ in range(count):
+        page = poll(hosted, token, cursor, wait=5)
+        got, cursor = got + page["events"], page["cursor"]
+        if len(got) >= count:
+            break
+    return got
+
+
 def fed(hosted, agent: str) -> list[tuple]:
     """What the agent's feed holds, read past the route (so without a look into Drive)."""
     events = (hosted.store.get("feeds", agent) or {}).get("events") or []
@@ -461,7 +473,7 @@ def test_a_read_publishes_only_into_the_readers_own_feed(hosted, google, clock):
             tool_result(mcp(hosted, token, tool, args))
         poll(hosted, token)
     assert [fed(hosted, f) for f in feeds] == [[], [], []]
-    assert len(poll(hosted, scout)["events"]) == 2
+    assert len(polled(hosted, scout, 2)) == 2
     assert [len(fed(hosted, f)) for f in feeds] == [2, 0, 0]
 
 
@@ -474,7 +486,7 @@ def test_no_text_of_an_ask_or_an_answer_in_the_store_or_the_log(hosted, google, 
     answer(google, ask_id, "SECRETANSWER")
     task_id = tool_result(mcp(hosted, token, "task_create", {"title": "SECRETTASK"}))["id"]
     app_task_reply(google.drive(USER), task_id, "SECRETREPLY")
-    assert len(poll(hosted, token)["events"]) == 2
+    assert len(polled(hosted, token, 2)) == 2
     tool_result(mcp(hosted, token, "asks_mine"))
     kept = json.dumps(hosted.store._data, default=str)
     assert "ask.answered" in kept and "SECRET" not in kept
