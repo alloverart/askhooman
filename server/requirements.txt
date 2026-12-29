@@ -1,6 +1,6 @@
 # Runtime deps for the Asks server (Python 3.11+). mcp 2.x: FastMCP is called MCPServer there.
 # Tests (from the repository root): uv run --with-requirements server/requirements.txt --with httpx --with pytest python -m pytest server/tests -q
-fastapi>=0.115
+fastapi>=0.115,<0.170  # 0.170 answers HEAD on every GET route: a HEAD would use up a secret file (SPEC 7.4: HEAD is 405)
 uvicorn>=0.31.1
 mcp>=2.3,<3
 pydantic>=2.12
