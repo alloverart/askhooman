@@ -257,18 +257,19 @@ class UserRecords:
             log.warning("Drive call failed: %s", exc)
             raise Unavailable("Google Drive is not available right now, try again") from None
 
-    def listing(self) -> dict[tuple[str, int], dict]:
+    def listing(self, changed_since: float | None = None) -> dict[tuple[str, int], dict]:
         """(kind, id) -> the file's metadata, for every ask and task file (one files.list, at most MAX_FILES;
-        files over MAX_FILE_BYTES are left out as unreadable)."""
-        return self.listing_state()[0]
+        files over MAX_FILE_BYTES are left out as unreadable), or only for those modified after `changed_since`."""
+        return self.listing_state(changed_since)[0]
 
-    def listing_state(self) -> tuple[dict[tuple[str, int], dict], set[tuple[str, int]], bool]:
+    def listing_state(self, changed_since: float | None = None) -> tuple[dict[tuple[str, int], dict], set[tuple[str, int]], bool]:
         """What listing() says, and what it could not say: (the listing, the (kind, id) of the files that are there
         but over MAX_FILE_BYTES and so left out of it, whether the listing stopped at MAX_FILES). A caller that
         reads «not in the listing» as «not there» (the sweep) must look at the other two first."""
         found: dict[tuple[str, int], list[dict]] = {}
         skipped: set[tuple[str, int]] = set()
-        listed = self.call(self.drive.list_files)
+        listed = (self.call(self.drive.list_files) if changed_since is None
+                  else self.call(self.drive.list_changed, changed_since))
         for meta in listed:
             parsed = parse_name(meta.get("name"))
             if parsed is None or not meta.get("id"):
@@ -442,9 +443,13 @@ class DriveCollection:
             entry.pop("events")
         return entry
 
-    def list(self, status: str, agent: str | None, limit: int) -> dict:
+    def list(self, status: str, agent: str | None, limit: int, listing: dict | None = None,
+             seen: Callable[[dict, list], None] | None = None) -> dict:
+        """The records with that status (of that agent). `listing`: look only among these files (records.listing()).
+        `seen(record, events)`: called with each record read, which itself comes without its history."""
         statuses, agent = check_list_args(self.filters, status, agent, limit)
-        metas = [meta for (name, _), meta in self.records.listing().items() if name == self.kind.name]
+        listing = self.records.listing() if listing is None else listing
+        metas = [meta for (name, _), meta in listing.items() if name == self.kind.name]
         props = [meta.get("appProperties") or {} for meta in metas]
         counted = [p for p in props if not agent or p.get("agent") == agent]
         counts = count_by_status(counted, self.statuses)
@@ -455,9 +460,11 @@ class DriveCollection:
         items = []
         for entry in self._entries(wanted):
             entry = self.decorate(entry, entry["events"])
-            entry.pop("events")
+            events = entry.pop("events")
             if entry["status"] in statuses and (not agent or entry["agent"] == agent):
                 items.append(entry)
+                if seen is not None:
+                    seen(entry, events)
         items.sort(key=self.order)
         return {f"{self.kind.name}s": items[:limit], "counts": counts}
 
@@ -560,16 +567,18 @@ class DriveCollection:
 class HostedAsks:
     """AskService's interface over one user's Drive. With `links` (an agent's calls, `reader` = that agent), every
     ask returned has its answer_voice as that agent gets it: with url and url_expires_at (voice.for_reader). Without
-    (the bridge's own reads), answer_voice is as checked."""
+    (the bridge's own reads), answer_voice is as checked. `waker` (wake.Waker): hears what the reader's list of its own
+    asks read, and publishes the events the app never called for."""
 
     def __init__(self, records: UserRecords, links: VoiceLinks | None = None, reader: Identity | None = None,
-                 file_links: FileLinks | None = None, claims: FileClaims | None = None):
+                 file_links: FileLinks | None = None, claims: FileClaims | None = None, waker=None):
         self.items = DriveCollection(records, HOSTED_ASK, STATUS_FILTERS, ASK_STATUSES, ask_order,
                                      ("options", "links", ATTACHMENTS), {"open": 0, "answered": 1, "closed": 2})
         self.links = links
         self.reader = reader
         self.file_links = file_links
         self.claims = claims
+        self.waker = waker
 
     def _out(self, ask: dict, file_urls: bool = False) -> dict:
         """The ask as the reader gets it; its normal files carry links only with `file_urls` (ask_get, asks_mine): not
@@ -584,7 +593,10 @@ class HostedAsks:
 
     def list(self, status: str = "active", agent: str | None = None, limit: int = 200, file_urls: bool = False) -> dict:
         """The asks; a file link only with `file_urls` (asks_mine), not in the everyone's view (SPEC 7.4)."""
-        found = self.items.list(status, agent, limit)
+        seen: list = []
+        found = self.items.list(status, agent, limit, seen=lambda ask, events: seen.append((ask, events)))
+        if self.waker is not None and self.reader is not None and agent == self.reader.agent:  # its own, not the everyone's view
+            self.waker.saw(self.reader, asks=seen)
         return {**found, "asks": [self._out(ask, file_urls) for ask in found["asks"]]}
 
     def create(self, who: Identity, data: dict) -> dict:
@@ -712,16 +724,17 @@ class HostedTasks:
     no Drive file id, and the owner's normal files with a link (`file_links`) only from get and from list with
     file_urls (task_get, REST GET /api/tasks/{id}, tasks_mine). Without one (the bridge's own reads: the webhook, the
     file routes, the sweep) the task is as checked. `claims` holds the claims of secret files (files.FileClaims). A
-    done or a drop deletes the Drive files the task's replies had, then its claims (SPEC 8.3)."""
+    done or a drop deletes the Drive files the task's replies had, then its claims (SPEC 8.3). `waker`: as for asks."""
 
     def __init__(self, records: UserRecords, reader: Identity | None = None, file_links: TaskFileLinks | None = None,
-                 claims: FileClaims | None = None):
+                 claims: FileClaims | None = None, waker=None):
         self.items = DriveCollection(records, HOSTED_TASK, TASK_FILTERS, TASK_STATUSES, task_order, ("links",),
                                      {"active": 0, "waiting": 0, "done": 1, "dropped": 1},
                                      decorate=lambda record, events: {**record, **task_state(events)})
         self.reader = reader
         self.file_links = file_links
         self.claims = claims
+        self.waker = waker
 
     def _out(self, task: dict, file_urls: bool = False) -> dict:
         """The task as the reader gets it; its normal files carry links only with `file_urls` (task_get, tasks_mine):
@@ -736,7 +749,11 @@ class HostedTasks:
     def list(self, status: str = "open", agent: str | None = None, limit: int | None = None,
              file_urls: bool = False) -> dict:
         """The tasks; a file link only with `file_urls` (tasks_mine), not in the everyone's view (SPEC 8.3)."""
-        found = self.items.list(status, agent, default_limit(status, limit))
+        seen: list = []
+        found = self.items.list(status, agent, default_limit(status, limit),
+                                seen=lambda task, events: seen.append((task, events)))
+        if self.waker is not None and self.reader is not None and agent == self.reader.agent:
+            self.waker.saw(self.reader, tasks=seen)
         return {**found, "tasks": [self._out(task, file_urls) for task in found["tasks"]]}
 
     def create(self, who: Identity, data: dict) -> dict:

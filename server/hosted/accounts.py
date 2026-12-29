@@ -376,9 +376,13 @@ class Accounts:
         return self.keyring.decrypt(sealed, f"webhook:{agent['id']}") if sealed else None
 
     def set_wake(self, agent: dict, wake: bool) -> dict:
-        """The wake switch: off = no feed events and no webhook calls for this agent."""
-        self.store.update("agents", agent["id"], {"wake": bool(wake)})
-        return {**agent, "wake": bool(wake)}
+        """The wake switch: off = no feed events and no webhook calls for this agent. Turned on again, it counts from
+        that moment (wake_on_at): what the user did while it was off wakes nobody later (wake.Waker)."""
+        fields: dict = {"wake": bool(wake)}
+        if wake and agent.get("wake") is False:
+            fields["wake_on_at"] = utc_now()
+        self.store.update("agents", agent["id"], fields)
+        return {**agent, **fields}
 
     def record_delivery(self, agent_id: str | None, ok: bool, status: int | None, error: str | None) -> None:
         """The final outcome of a webhook delivery (or of test_my_webhook), shown in the app as the last ping."""

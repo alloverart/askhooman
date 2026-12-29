@@ -12,6 +12,7 @@ import re
 import threading
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 from urllib.parse import urlsplit
@@ -270,6 +271,11 @@ class DriveClient:
                 return found
             if not page:
                 return files
+
+    def list_changed(self, since: float) -> "Listing":
+        """The ask and task files modified after `since` (epoch seconds, by Drive's clock)."""
+        moment = datetime.fromtimestamp(since, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")  # no zone: Drive reads UTC
+        return self.list_files(f"{LIST_QUERY} and modifiedTime > '{moment}'")
 
     def find(self, name: str) -> list[dict]:
         """Files in appDataFolder with exactly this name (normally zero or one)."""

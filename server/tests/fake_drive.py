@@ -87,6 +87,10 @@ class FakeDrive:
         self._clock += timedelta(seconds=1)
         return self._clock.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
+    def on_time(self) -> None:
+        """Drive's clock (modifiedTime) shows the real time from here on, as the clients' event times do."""
+        self._clock = datetime.now(timezone.utc)
+
     def add(self, name: str, content, app_properties: dict | None = None, parents=("appDataFolder",),
             mime: str = "application/json", created: float | str | None = None) -> str:
         """`created`: Drive's createdTime, an epoch or an ISO string (default: the real now)."""
@@ -219,6 +223,9 @@ class FakeDrive:
                                         "nextPageToken,files(id,name,appProperties,modifiedTime,size,createdTime)"
                                         ), params
         query = params.get("q", "")
+        since = re.search(r" and modifiedTime > '(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)'$", query)  # no zone: UTC, as Drive reads it
+        if since:
+            query = query[:since.start()]
         exact = re.fullmatch(r"name = '([^']*)' and trashed = false", query)
         terms = re.findall(r"name contains '([^']*)'", query)
         if exact:
@@ -231,7 +238,8 @@ class FakeDrive:
             def matches(name):
                 return name.startswith(tuple(terms))
         found = [f for f in self.files.values()
-                 if matches(f["name"]) and not f["trashed"] and "appDataFolder" in f["parents"]]
+                 if matches(f["name"]) and not f["trashed"] and "appDataFolder" in f["parents"]
+                 and (not since or f["modifiedTime"] > since.group(1))]
         size = min(int(params.get("pageSize", 100)), self.page_size)
         start = int(params.get("pageToken", 0))
         page = found[start:start + size]

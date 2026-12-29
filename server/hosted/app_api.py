@@ -13,8 +13,9 @@
   GET    /api/connect-info       the MCP URL and per-client setup snippets
   POST   /api/events             {ask_id, kind: answered|closed|reopened} or {task_id, kind: replied} after the user
                                  acted in the app -> an event in the owner agent's feed (feed.py) and a call to its
-                                 webhook (webhooks.py), unless its wake switch is off -> {queued, fed}; the webhook
-                                 body's ask is the owner's view (a voice answer with its link, voice.for_reader)
+                                 webhook (webhooks.py), unless its wake switch is off -> {queued, fed}, both 0 when
+                                 the agent had this event already (a retry); the webhook body's ask is the owner's
+                                 view (a voice answer with its link, voice.for_reader). wake.py does the waking
   POST   /api/drive/token        a Drive access token (drive.appdata) made with the Google grant the bridge holds for
                                  the user, so the web app keeps reading their Drive after its own token ran out
                                  (DriveTokens) -> {access_token, expires_in, scope}; 409 {detail, error} without a
@@ -35,7 +36,6 @@ in ASKS_CORS_ORIGINS (AppCors); empty by default, then CORS stays closed.
 import logging
 import threading
 import time
-import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -46,22 +46,19 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, StrictBool, model_validator
 from starlette.datastructures import Headers, MutableHeaders
 
-from ..db import utc_now
 from ..mcp_tools import IDENTITY_SCOPE_KEY
 from ..rules import Conflict, Invalid, NotFound
-from ..task_rules import reply_file_ids
-from .accounts import Accounts, HostedIdentity, NameTaken, agent_json
+from .accounts import Accounts, NameTaken, agent_json
 from .config import HostedSettings
 from .crypto import CryptoError
-from .feed import EventFeed
 from .google import DRIVE_SCOPE, GoogleError, GoogleOAuth
 from .looks import clean_avatar, clean_color
 from .ratelimit import RateLimiter
 from .records import DrivePool, HostedAsks, HostedTasks
 from .stats import admin_stats, internal_check
 from .sweep import purge_answer_files
-from .voice import VoiceLinks, for_reader, for_task_reader
-from .webhooks import WebhookSender, check_webhook_url
+from .wake import Waker, ask_payload, task_payload
+from .webhooks import check_webhook_url
 
 log = logging.getLogger("asks.hosted.app_api")
 
@@ -328,8 +325,7 @@ def connect_info(settings: HostedSettings, drive_linked: bool) -> dict:
 
 
 def add_app_api(app: FastAPI, settings: HostedSettings, accounts: Accounts, pool: DrivePool,
-                webhooks: WebhookSender, limiter: RateLimiter, google: GoogleOAuth,
-                feed: EventFeed | None = None, voice_links: VoiceLinks | None = None) -> None:
+                waker: Waker, limiter: RateLimiter, google: GoogleOAuth) -> None:
     drive_tokens = DriveTokens(accounts, google, limiter, f"{settings.public_url}/oauth/link")
     app.state.drive_tokens = drive_tokens
 
@@ -437,59 +433,26 @@ def add_app_api(app: FastAPI, settings: HostedSettings, accounts: Accounts, pool
     @app.post("/api/events", status_code=202)
     def post_event(body: EventIn = Body(...), user: AppUser = Depends(app_user)):
         """Wake the owner agent (SPEC v5 "Waking the agent"): a slim event into its feed and, if it has one, a
-        call to its webhook. Nothing for an agent whose wake switch is off. -> {queued: webhook deliveries,
-        fed: feed events}."""
+        call to its webhook. Nothing for an agent whose wake switch is off, and nothing twice: a retry of a call that
+        came through, or a call that comes after the net found the event (wake.py), wakes nobody. -> {queued: webhook
+        deliveries, fed: feed events}."""
         records = pool.records(user.sub)
         if body.task_id is not None:
-            task = HostedTasks(records).get(body.task_id)  # the bridge's own read; each agent gets its view below
-            replies = [e for e in task.pop("events") if e.get("kind") == "replied"]
-            if not replies:
+            task = HostedTasks(records).get(body.task_id)  # the bridge's own read; the webhook gets the owner's view
+            payload, owner = task_payload(task, task.pop("events")), task["agent"]
+            if payload["event"] is None:
                 raise Conflict(f"task #{task['id']} has no reply")
-            last = replies[-1]
-            reply = last.get("payload") if isinstance(last.get("payload"), dict) else {}
-            payload = {"type": "task.replied", "task": task,
-                       "reply": {"text": reply.get("text"), "preset": reply.get("preset"),
-                                 "files": reply_file_ids(reply)},
-                       "event": {"id": last.get("id"), "at": last.get("at")}, "sent_at": utc_now()}
-            owner, record = task["agent"], {"task_id": task["id"]}
         else:
             ask = HostedAsks(records).get(body.ask_id)
             if ask["status"] != EVENT_STATUS[body.kind]:
                 raise Conflict(f"ask #{ask['id']} is {ask['status']} now, not {body.kind}")
-            events = [e for e in ask.pop("events") if e.get("kind") == body.kind]
-            event = {"id": events[-1].get("id"), "at": events[-1].get("at")} if events else None
-            payload = {"type": f"ask.{body.kind}", "ask": ask, "event": event, "sent_at": utc_now()}
-            if body.kind == "answered":
-                payload["answer"] = ask["answer"]
-            elif body.kind == "closed":
-                payload["resolution"] = ask["resolution"]
-            owner, record = ask["agent"], {"ask_id": ask["id"]}
+            payload, owner = ask_payload(body.kind, ask, ask.pop("events")), ask["agent"]
         queued = fed = 0
         for agent in accounts.agents(user.sub):
             if agent["slug"] != owner or agent.get("wake") is False:
                 continue
-            if feed is not None:
-                if "ask" in payload:  # answered or closed: no wake-up at the deadline; reopened: it counts again
-                    feed.set_due(agent["id"], payload["ask"]["id"],
-                                 payload["ask"].get("default_at") if payload["ask"]["status"] == "open" else None)
-                feed.publish(agent["id"], {"type": payload["type"], **record, "event": payload["event"]})
-                fed += 1
-            secret = accounts.webhook_secret(agent) if agent.get("webhook_url") else None
-            if not secret:
-                continue
-            body = payload
-            owner_view = HostedIdentity("agent", agent["slug"], user=user.sub, agent_id=agent["id"])
-            if "task" in payload:
-                # the owner's view (SPEC 8.3): no file id and no file url (the agent reads tasks_mine / task_get for
-                # links), a secret file only as {id, reply_id, secret}
-                body = {**payload, "task": for_task_reader(payload["task"], owner_view, file_urls=False)}
-            elif "ask" in payload and voice_links is not None:  # the owner's view: a voice answer carries its link
-                # the webhook carries no file url (the agent reads asks_mine / ask_get) and a secret file only as {id, secret}
-                body = {**payload, "ask": for_reader(payload["ask"], voice_links, owner_view, file_urls=False)}
-            delivery = uuid.uuid4().hex
-            webhooks.send(agent["webhook_url"], secret, payload["type"], delivery, {**body, "delivery_id": delivery},
-                          agent_id=agent["id"])
-            queued += 1
+            sent = waker.wake(agent, payload)
+            queued, fed = queued + sent[0], fed + sent[1]
         return {"queued": queued, "fed": fed}
 
     @app.post(DRIVE_TOKEN_PATH)
