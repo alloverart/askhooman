@@ -134,7 +134,7 @@ pre{background:var(--mat);border-radius:var(--r-md);padding:10px 12px;margin:12p
 .closing p{color:var(--muted);margin:0 0 20px}.closing .cta{justify-content:center}
 .doc{padding:32px 36px;margin:8px 0 48px}
 .doc h1{font-size:34px;margin:0 0 6px;letter-spacing:-.02em}.doc h2{font-size:20px;margin:28px 0 6px}
-.doc .muted{color:var(--muted)}.doc ul{padding-left:22px}.doc a,.doc code{overflow-wrap:anywhere}
+.doc .muted{color:var(--muted)}.doc .say{background:var(--mat);border-radius:var(--r-md);padding:14px 16px}.doc ul{padding-left:22px}.doc a,.doc code{overflow-wrap:anywhere}
 footer{border-top:1px solid var(--line);padding:24px 0 40px;color:var(--muted);font-size:14px;display:flex;
 flex-wrap:wrap;gap:8px 22px}.ds footer a{color:var(--muted)}
 @media (max-width:700px){.hero{flex-direction:column;align-items:flex-start;padding:36px 24px;gap:24px}
@@ -196,6 +196,8 @@ def landing_page(settings: HostedSettings):
         elif c.get("config"):
             extra = f"<pre>{escape(json.dumps(c['config']))}</pre>"
         steps.append(f'<div class="card"><h3>{escape(c["name"])}</h3><p>{escape(c["steps"])}</p>{extra}</div>')
+    steps.insert(-1, '<div class="card"><h3>Viktor (Slack and Teams)</h3><p>Integrations → Add Custom → MCP Server → paste '
+                 'the URL → Connect. <a href="/viktor">Step by step</a></p></div>')
     url = escape(info["server_url"])
     body = f"""
 <div class="hero brand-surface"><img class="halo" src="{asset("icon-512x512.png")}" alt="" width="132" height="132">
@@ -551,6 +553,8 @@ Authenticate.</li>
 <li><b>ChatGPT (web, desktop and mobile):</b> <a href="{CHATGPT_PLUGIN}">open AskHooman in ChatGPT</a> → Connect → sign
 in with Google.</li>
 <li><b>Claude (web, desktop and mobile):</b> Settings → Connectors → Add custom connector → paste the URL → Connect.</li>
+<li><b>Viktor (Slack and Teams):</b> Integrations → Add Custom → MCP Server → paste the URL → Connect. More on
+<a href="/viktor">AskHooman for Viktor</a>.</li>
 <li><b>Other MCP clients:</b> add a remote (streamable HTTP) MCP server with the URL and sign in with Google when asked.
 A client without OAuth can use an agent key: create one in the app and send it as
 <code>Authorization: Bearer &lt;agent key&gt;</code>.</li>
@@ -629,10 +633,68 @@ does not scan files.</li>
 """
 
 
-def _doc_page(settings: HostedSettings, path: str, title: str, render):
-    """/privacy, /terms, /support and /agents: rendered once at startup from the settings."""
+VIKTOR_INTEGRATIONS = "https://app.viktor.com/integrations"
+VIKTOR_DOCS = "https://viktor.com/docs/custom-integrations"
+VIKTOR_PROMPT = (
+    "When you need a decision from me and I may not be in the chat, ask me in AskHooman: one question per decision, with "
+    "the likely answers as options and two or three lines of context. Then go on with whatever doesn't depend on my "
+    "answer. Before you start a task, and when you come back to one, check AskHooman for my answers, do what I said and "
+    "close the question with one line of what you did.")
+
+
+def viktor_html(settings: HostedSettings) -> str:
+    """/viktor: how to connect Viktor, the AI employee for Slack and Teams (Denis 29.12.2026: people had started to do it
+    by themselves). The menu names are from Viktor's own documentation (VIKTOR_DOCS), read on the same day."""
+    url = escape(settings.resource)
+    return f"""
+<div class="doc card"><h1>AskHooman for Viktor</h1>
+<p><b>Viktor works in Slack and Teams. You don't always.</b> AskHooman keeps Viktor's questions in one list on your
+phone, Mac or browser until you answer them, next to the questions of your other agents: ChatGPT, Claude, Claude Code and
+any MCP client. It is free.</p>
+<div class="stores">{APP_STORE_BADGE}{GOOGLE_PLAY_BADGE}<p class="note">or <a href="{WEB_APP}">open the web app</a></p></div>
+
+<h2>Connect in a minute</h2>
+<ol>
+<li>Open <a href="{VIKTOR_INTEGRATIONS}">Integrations in Viktor</a> → <b>Add Custom</b> → <b>MCP Server</b> →
+<b>Next</b>.</li>
+<li>Paste this as the <b>Server URL</b>, leave the sign-in on <b>Detect automatically</b> and press <b>Connect</b>:
+<pre>{url}</pre></li>
+<li>Sign in with Google and give the agent a name, for example Viktor.</li>
+<li>When Viktor asks who can use the connection, choose only yourself: every question sent through it comes to the
+person who signed in.</li>
+</ol>
+
+<h2>Tell Viktor when to use it</h2>
+<p>Send this to Viktor once and ask to remember it:</p>
+<p class="say">{escape(VIKTOR_PROMPT)}</p>
+
+<h2>What it is for, and what stays in Slack</h2>
+<ul>
+<li><b>In AskHooman:</b> choices that can wait for you. Which version to send, what price to quote, whether to go on.
+You answer with a tap, by text or by voice, when it suits you.</li>
+<li><b>In Slack or Teams:</b> Viktor's own approval cards for its actions. AskHooman doesn't replace or change them.</li>
+<li>An answer doesn't wake Viktor up by itself. Viktor reads it the next time it checks, or right away if you tell it
+that you have answered.</li>
+</ul>
+
+<h2>If something doesn't work</h2>
+<ul>
+<li><b>There is no Add Custom button:</b> an admin of your workspace can switch off new integrations. Ask them to allow
+it in Viktor's Settings → Permissions.</li>
+<li><b>The connection was made but no question comes:</b> ask Viktor to send you a test question in AskHooman.</li>
+<li><b>Anything else:</b> see <a href="/support">support</a>, or Viktor's page on
+<a href="{VIKTOR_DOCS}">custom integrations</a>.</li>
+</ul>
+<p>Your questions and answers live in your own Google Drive: see the <a href="/privacy">privacy policy</a>.</p>
+<p class="muted">Viktor is a product of another company. AskHooman is made by {OPERATOR} and is not affiliated with it.</p>
+</div>
+"""
+
+
+def _doc_page(settings: HostedSettings, path: str, title: str, render, description: str = ""):
+    """/privacy, /terms, /support, /agents and /viktor: rendered once at startup from the settings."""
     body = render(settings)
-    description = f'<meta name="description" content="{escape(title)}">'
+    description = f'<meta name="description" content="{escape(description or title)}">'
 
     async def endpoint(request: Request) -> Response:
         return site_page(f"{title} · AskHooman", body, f"{settings.public_url}{path}", description)
@@ -653,6 +715,7 @@ def llms_txt(settings: HostedSettings):
 - Remote MCP server (streamable HTTP, OAuth 2.1 with Google sign-in): {url}
 - ChatGPT: open {CHATGPT_PLUGIN} > Connect > sign in with Google
 - Claude: Settings > Connectors > Add custom connector > paste the URL > Connect
+- Viktor (Slack and Teams): Integrations > Add Custom > MCP Server > paste the URL > Connect; {settings.public_url}/viktor
 - Claude Code: `claude mcp add --scope user --transport http askhooman {url}` in a terminal, then start (or restart)
   Claude Code and /mcp > askhooman > Authenticate
 - Clients without OAuth: an agent key created in the app, sent as `Authorization: Bearer <agent key>`
@@ -742,6 +805,10 @@ def routes(settings: HostedSettings) -> list[Route]:
                      methods=["GET", "HEAD"]),
                Route("/terms", _doc_page(settings, "/terms", "Terms of Service", terms_html), methods=["GET", "HEAD"]),
                Route("/support", _doc_page(settings, "/support", "Support", support_html), methods=["GET", "HEAD"]),
+               Route("/viktor", _doc_page(settings, "/viktor", "Connect Viktor, the AI employee for Slack and Teams",
+                                          viktor_html, "Get Viktor's questions on your phone and answer them with a tap. "
+                                          "How to connect AskHooman to Viktor in a minute, free."),
+                     methods=["GET", "HEAD"]),
                Route("/agents", _doc_page(settings, "/agents", "House rules for agents", agents_html),
                      methods=["GET", "HEAD"]),
                Route("/llms.txt", llms_txt(settings), methods=["GET", "HEAD"]),
