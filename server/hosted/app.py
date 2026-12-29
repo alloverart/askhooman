@@ -60,6 +60,7 @@ from .uploads import UPLOAD_PATH, UPLOAD_PREFIX, UploadGrant, UploadGrants
 from .files import FileClaims, FileLinks, TaskFileLinks
 from .voice import VoiceLinks
 from .voice_api import add_voice_route
+from .wake import Waker
 from .webhooks import WebhookSender
 
 log = logging.getLogger("asks.hosted")
@@ -200,10 +201,13 @@ def create_hosted_app(settings: HostedSettings | None = None, *, store=None, htt
     # Files in task replies (SPEC 8.3): the owner agent's links, under a context of their own.
     task_file_links = TaskFileLinks(keyring, settings.public_url)
 
+    # From what the user did to the agent's feed and webhook, and the net under a call the app lost (SPEC v5 "2.").
+    waker = Waker(store, accounts, pool, feed, webhooks, voice_links)
+
     def services(who: HostedIdentity):
         records = pool.records(who.user)
-        return (HostedAsks(records, voice_links, who, file_links, file_claims),
-                HostedTasks(records, who, task_file_links, file_claims))
+        return (HostedAsks(records, voice_links, who, file_links, file_claims, waker),
+                HostedTasks(records, who, task_file_links, file_claims, waker))
 
     # Pictures and video in asks (SPEC v5 step 4): one service and one guard (the `media` bucket, the slots) for
     # the REST routes and the MCP tools alike.
@@ -217,7 +221,7 @@ def create_hosted_app(settings: HostedSettings | None = None, *, store=None, htt
         """ask_wait: the caller's feed from the cursor the bridge keeps for MCP (MCP clients keep no state)."""
         await anyio.to_thread.run_sync(accounts.listened, who.agent_id)
         cursor = await anyio.to_thread.run_sync(feed.mcp_cursor, who.agent_id)
-        page = await feed.wait(who.agent_id, cursor, timeout)
+        page = await feed.wait(who.agent_id, cursor, timeout, check=lambda: waker.check(who))
         await anyio.to_thread.run_sync(feed.set_mcp_cursor, who.agent_id, page["cursor"])
         return {"events": page["events"], **({"missed": True} if page.get("missed") else {})}
 
@@ -381,8 +385,13 @@ def create_hosted_app(settings: HostedSettings | None = None, *, store=None, htt
                         "answer file is ever swept (a secret file nobody fetched is not deleted after 24 h, the files "
                         "of a closed ask stay): set it and create the Cloud Scheduler job, deploy/hosted/README.md, "
                         "Upgrading an existing deployment")
+        try:  # note the first start with the net; if the store is down, the first read that needs it does
+            await anyio.to_thread.run_sync(waker.started)
+        except Exception as exc:
+            log.warning("hosted: could not note when the net under lost wake-ups started: %s", type(exc).__name__)
         async with mcp.session_manager.run(), chatgpt_mcp.session_manager.run():
             yield
+        feed.close()
         await anyio.to_thread.run_sync(webhooks.flush, 5.0)
         pool.close()
 
@@ -395,6 +404,7 @@ def create_hosted_app(settings: HostedSettings | None = None, *, store=None, htt
     app.state.pool = pool
     app.state.webhooks = webhooks
     app.state.feed = feed
+    app.state.waker = waker
     app.state.limiter = limiter
     app.state.uploads = grants
     app.state.media = media
@@ -417,8 +427,8 @@ def create_hosted_app(settings: HostedSettings | None = None, *, store=None, htt
     secret_fetch = secret_file_tool(app, accounts, pool, limiter, file_claims)  # ask_secret_file (built before app)
     task_secret_fetch = task_secret_file_tool(app, accounts, pool, limiter, file_claims)  # task_secret_file
     add_voice_route(app, voice_links, accounts, pool, limiter, media.guard.slots, file_download)
-    add_app_api(app, settings, accounts, pool, webhooks, limiter, google, feed, voice_links)
-    add_feed_route(app, feed, accounts)
+    add_app_api(app, settings, accounts, pool, waker, limiter, google)
+    add_feed_route(app, feed, accounts, check=waker.check)
     app.router.routes.extend(auth_server.routes())
     app.router.routes.extend(site.routes(settings))
     app.router.routes.append(Route("/internal/sweep", endpoint=sweep_endpoint, methods=["POST"],

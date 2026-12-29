@@ -12,6 +12,8 @@ hosted bridge keeps outside the users' Drives goes through this interface (accou
   keys/{sha256(key)}        agent keys
   uploads/{sha256(token)}   one-time upload tokens for pictures and video in asks (uploads.py), 15 minutes
   fileclaims/{digest}       the claim of a secret answer or reply file: none, held (lease) or done (files.FileClaims)
+  feeds/{agent id}          the agent's event feed: types, ids and times (feed.py)
+  wakes/net                 when the net under lost wake-ups first ran on this deployment (wake.py)
 
 Documents are plain dicts of JSON-like values. `expires_at` (epoch seconds) is checked by the readers; Firestore
 can also delete such documents itself through a TTL policy on `expire_time` (see deploy/hosted/README.md).

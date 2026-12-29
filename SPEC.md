@@ -312,7 +312,8 @@ Rewritten 03.11.2026 (Denis: «relay внутри AskHooman»). Server, CLI and 
 - Feed events are slim: `{id, type, ask_id | task_id, event: {id, at}, at}`; `id` is the agent's sequence number
   and the cursor is its string. No `after` = start now (`{events: [], cursor: <latest>}`; with `wait` it holds
   until the next event). A cursor older than what is kept, newer than the latest or not a number: `missed: true`.
-- `POST /api/events` answers `{queued, fed}` (webhook deliveries, feed events).
+- `POST /api/events` answers `{queued, fed}` (webhook deliveries, feed events), both 0 when the agent had this event
+  already (29.12.2026, "A lost call" below).
 - The agent's existing `last_seen` keeps meaning its last call of any kind; the last read of its feed (REST or
   `ask_wait`) is the new **`last_listen`**, written at most once a minute.
 - `webhook_set_by` is `null` without a webhook; `set_my_webhook(url="")` removes it. `last_delivery` is written on
@@ -352,6 +353,30 @@ needs a public URL. Webhooks stay for agents that do have a server.
   `/plugin marketplace add alloverart/askhooman`, `/plugin install askhooman@askhooman`, then start Claude Code with
   `--dangerously-load-development-channels plugin:askhooman@askhooman` until Anthropic lists the plugin (we apply).
   Limits from Claude Code: interactive sessions only, and claude.ai or Console sign-in.
+- **A lost call** (29.12.2026). The app's `POST /api/events` can get lost for good: the phone sleeps or goes offline right
+  after the answer, or an old version doesn't try again. The answer is in the user's Drive then, and nobody told the agent.
+  So the bridge compares what an agent reads with the agent's feed, and publishes the event that is missing
+  (`ask.answered`, `task.replied`; feed and webhook, the same shape as from the app's call):
+  - on the agent's own list of asks or tasks (`asks_mine`, `tasks_mine`, REST `?agent=<itself>`), from what was read
+    anyway, no extra Drive call;
+  - on a poll of its feed (the long poll, `ask_wait`) that has nothing new: at most once in 3 minutes per agent, over all
+    instances, one `files.list` of the ask and task files modified lately (`modifiedTime > …`), then only the agent's
+    answered asks and open tasks among them, cached by `modifiedTime`. With a held poll of 50 s a lost event reaches a
+    polling agent in under 4 minutes. The look runs beside the wait: it never delays another event, and a poll with `wait=0` gives
+    it at most 5 s. Drive or the store failing costs the look, never the poll or the list.
+  - **Once.** An event is known by its type, its ask or task and its `event` `{id, at}` in that record's history. The app's
+    call, its retries and the bridge's own finds go through one transaction on the agent's feed document, whose kept events
+    are the memory of what was published: whoever comes first publishes, the others publish nothing and call no webhook.
+    When the feed is full (200 events), `cut` in the document holds the newest `event.at` it dropped, and the bridge
+    finds nothing from before it.
+  - **Not news:** what happened before the bridge first ran with this rule (`wakes/net {since}` in the store), before the
+    agent was connected, before its `wake` switch was last turned on (`wake_on_at`) or while it is off, or more than 6 days
+    ago (the feed keeps 7; a device's clock may be a day ahead); an ask that is closed or open again; a reply the agent has
+    acted on. An ask reopened and answered again, and a changed answer, are new events.
+  - **Whose:** only the reading agent's own asks and tasks, only into its own feed. The everyone's view publishes nothing.
+  - **Stored for it:** times (`checked`, `cut`, `since`, `wake_on_at`) beside the types and ids the feed always had. No text,
+    in the store or in the log. No job goes through the users' Drives for it.
+  - **Not covered:** a lost `closed` or `reopened`; an agent that only has a webhook and reads nothing until it is called.
 - **CLI `askhooman listen --exec "<command>"`:** long-polls the feed and runs the user's command per event, with
   `ASKHOOMAN_EVENT`, `ASKHOOMAN_ASK_ID` / `ASKHOOMAN_TASK_ID` in the environment. Use it for Codex, scripts, cron and
   bots, for example `askhooman listen --exec 'claude -p "check asks_mine"'`. It runs with an agent key.

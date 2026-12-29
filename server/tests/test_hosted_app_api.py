@@ -573,6 +573,7 @@ def test_last_delivery_on_the_agent(hosted, google):
     last = hosted.get("/api/agents", headers=id_token(google)).json()["agents"][0]["last_delivery"]
     assert last["ok"] is False and last["status"] == 404 and last["error"] == "HTTP 404" and last["at"]
     google.webhook_statuses.extend([200])
+    app_action(google.drive(DENIS_SUB), ask["id"], "answered", answer="No")  # another answer: another event
     hosted.post("/api/events", json={"ask_id": ask["id"], "kind": "answered"}, headers=id_token(google))
     assert hosted.app.state.webhooks.flush(5)
     last = hosted.get("/api/agents", headers=id_token(google)).json()["agents"][0]["last_delivery"]
