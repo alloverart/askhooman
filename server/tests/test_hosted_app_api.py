@@ -417,6 +417,23 @@ def test_house_rules_for_agents(hosted):
         assert "ask_close it yourself" in " ".join(instructions.split())
         assert "task_ask" in instructions and "task_unask" in instructions
 
+def test_viktor_page(hosted):
+    """/viktor (Denis 29.12.2026): how to connect Viktor; found from the home page, support and /llms.txt."""
+    page = hosted.get("/viktor")
+    assert page.status_code == 200 and "noindex" not in page.text and "<script" not in page.text
+    assert f'<link rel="canonical" href="{PUBLIC}/viktor">' in page.text
+    text = " ".join(page.text.split())  # as rendered
+    for words in ("<h1>AskHooman for Viktor</h1>", f"<pre>{RESOURCE}</pre>", "<b>Add Custom</b>", "<b>MCP Server</b>",
+                  "<b>Detect automatically</b>", "choose only yourself", "An answer doesn't wake Viktor up by itself",
+                  "not affiliated", 'href="https://app.viktor.com/integrations"', 'href="/privacy"'):
+        assert words in text, words
+    assert 'name="description" content="Get Viktor' in page.text and "in Viktor&#x27;s" not in page.text
+    for path in ("/", "/support"):
+        assert 'href="/viktor"' in hosted.get(path).text, path
+    assert f"{PUBLIC}/viktor" in hosted.get("/llms.txt").text
+    assert hosted.head("/viktor").status_code == 200
+
+
 def test_store_pages(hosted):
     """What App Store review and Google's OAuth verification look for: what the app does, how to connect, the privacy
     policy (Limited Use for drive.appdata, deletion), support contacts, all linked from every page."""
